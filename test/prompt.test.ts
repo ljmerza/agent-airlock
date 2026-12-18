@@ -16,7 +16,7 @@ async function sections($: Engine, on: On, state?: FakeState) {
   return composed.sections
 }
 
-test('while isolated sessions are on, a short section names the tools and the yes-first rule', OPTIONS, async ($, on) => {
+test('while isolated sessions and starting from this command are on, a short section names the tools and the yes-first rule', OPTIONS, async ($, on) => {
   const list = await sections($, on, 'on')
   expect(list.map((s) => s.id)).toEqual(['intro', 'isolated-sessions:tools'])
   const own = list[1]!
@@ -29,6 +29,10 @@ test('while isolated sessions are on, a short section names the tools and the ye
 
 test('a busy server still counts as on', OPTIONS, async ($, on) => {
   expect((await sections($, on, 'busy')).map((s) => s.id)).toContain('isolated-sessions:tools')
+})
+
+test('while starting from this command is off, no section', OPTIONS, async ($, on) => {
+  expect((await sections($, on, 'command-off')).map((s) => s.id)).toEqual(['intro'])
 })
 
 test('while they are off, no section', OPTIONS, async ($, on) => {

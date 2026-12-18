@@ -1,10 +1,12 @@
 // What sits beneath the plugin in a session, answered plainly for the tests (nothing sits beneath a plugin there).
 import type { On } from 'claude-code'
+import type { Engine } from 'claude-code/testing'
 
-export type Got = { tools: string[]; commands: string[]; panes: string[]; toasts: string[] }
+export type Got = { tools: string[]; commands: string[]; panes: string[]; toasts: string[]; invalidates: number }
+export type EngineOptions = { open?: 'placed' | 'unplaced' | 'refused' }
 
-export function engine(on: On): Got {
-  const got: Got = { tools: [], commands: [], panes: [], toasts: [] }
+export function engine(on: On, o: EngineOptions = {}): Got {
+  const got: Got = { tools: [], commands: [], panes: [], toasts: [], invalidates: 0 }
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('tool.register', (_$, e) => {
     got.tools.push(e.name)
@@ -16,13 +18,18 @@ export function engine(on: On): Got {
   })
   on('ui.open', (_$, e) => {
     got.panes.push(e.id)
+    if (o.open === 'refused') return { deny: 'another plugin holds that pane' }
+    if (o.open === 'unplaced') return { value: { isPlaced: false as const, reason: 'narrow' as const } }
     return { value: { isPlaced: true as const } }
   })
   on('ui.toast', (_$, e) => {
     got.toasts.push(String(e.text))
     return { value: undefined }
   })
-  on('ui.invalidate', () => ({ value: undefined }))
+  on('ui.invalidate', () => {
+    got.invalidates += 1
+    return { value: undefined }
+  })
   on('process.hookEnv', () => ({ value: {} }))
   return got
 }
@@ -33,16 +40,25 @@ export function yes(on: On): void {
 }
 
 export const OPTIONS = { options: { command: '/opt/fake/fake-cmd' } }
+export const MISSING = { options: { command: '/no/such/cmd' } }
 export const tool = (name: string) => `mcp__isolated-sessions__${name}` as const
+
+let uses = 0
+/** Runs one of the mod's tools as the engine does once a call was allowed (its permission is tested on its own). */
+export function run($: Engine, name: string, args: Record<string, unknown> = {}) {
+  uses += 1
+  return $.tool.run({ tool: tool(name), tool_use_id: `toolu_${uses}`, ...args })
+}
+
 /** The text the model reads from a tool call's result, or its error. */
 export const said = (r: { text?: string; deny?: string; result?: unknown }): string =>
   r.deny ?? r.text ?? (typeof r.result === 'string' ? r.result : JSON.stringify(r.result))
 
-/** The person typing `/isolated <args>` at the prompt. */
-export const typed = (args: string) => ({
+/** The person typing `/isolated <args>` at the prompt (or the origin given). */
+export const typed = (args: string, kind: 'composer' | 'sdk' | 'bridge' = 'composer') => ({
   command: 'isolated',
   args,
-  origin: { kind: 'composer' as const },
+  origin: { kind },
   presentation: { isFullscreen: true, columns: 160 },
 })
 
