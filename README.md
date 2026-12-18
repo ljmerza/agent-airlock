@@ -20,18 +20,27 @@ never runs docker. It runs the command, shows what the command prints and passes
 | `isolated_stop` | `{ id }`: ends it and removes its container | **always asks** |
 
 Start, tell and stop are marked destructive. A `tool.check` hook turns any allow (a rule or a mode) into an ask, so the
-person says yes each time. A deny still stands. The start tool tells the model to start one only when the owner asked
-for it or agreed to it in this conversation, and to give it a git copy made as the guide says, never the real folder.
+person says yes each time. A deny still stands. Where nobody can be asked, or the call would go straight out without
+an ask (a settings hook's own MCP call, a Monitor watch), they are denied. A Bash command that runs the configured
+command's `isolated run`, `tell` or `stop` (by any path to it) is turned into an ask the same way, and the guide tells
+the model to use the tools, never those shell commands. The start tool tells the model to start one only when the
+owner asked for it or agreed to it in this conversation, and to give it a git copy made as the guide says, never the
+real folder.
 
 **A pane** (`Isolated session`) that opens when a start succeeds. It shows the id, the folder, the minutes left and the
 latest steps, coloured by kind. Its Stop button asks for confirmation in Claude Code's own dialog before it stops anything.
-The steps come from `watch --json`, run in the background. The server replays a session from the start each time it is
-followed, so the mod skips the steps it already took. After a reload of the mod, it carries on from where it was.
+If the pane can't be shown (a narrow terminal) the start's result says so and points to `/isolated watch`.
+The steps come from `watch --json`, run in the background as work of its own. The server lists a session's steps
+append-only and replays them from the start each time it is followed, so the mod keeps how many it took and skips
+that many. After a reload of the mod, it carries on from where it was. A short toast says when the followed session
+waits for you or has ended (never the agent's words). Watching another id doesn't take the pane over until that id's
+`watch` says it started; then the old `watch` is ended.
 
 **`/isolated`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`.
+`stop` runs only when the person types it (or sends it through Remote Control); the model's way is `isolated_stop`.
 
 **A system-prompt section** of under 80 words that names the tools and the yes-first rule. It is added only when
-`<command> isolated status` says isolated sessions are on at session start.
+`<command> isolated status` says, at session start, that isolated sessions are on and starting from the command is on.
 
 What `watch` prints is the isolated agent's own words. The mod labels it so everywhere it hands it to the model.
 
@@ -46,10 +55,12 @@ To try the mod from its folder:
 claude --plugin-dir /path/to/isolated-sessions-mod
 ```
 
-If the command is missing, or the server refuses (sessions off, one already running, starting from the server not
-allowed), the tool returns the command's own words as an error. The mod never retries. If following a session is cut
-off part way, it is picked up again at most 3 times. After that, or after `watch` itself gives up, it waits until
-`isolated_watch` or `/isolated watch` is called again.
+If the command is missing, or it answers with an error (sessions off, one already running, starting from the server
+not allowed, the server not answering), the tool returns the command's own words as an error. A call that runs out of
+time says it may still have gone through, and to check `isolated_status` and `isolated_watch` before trying again.
+The mod never retries a call. If following a session is cut off from outside, it is picked up again at most 3 times.
+After that, or after `watch` gives up or stops without saying the session ended, it waits until `isolated_watch` or
+`/isolated watch` is called again.
 
 ## Checking it
 
@@ -62,7 +73,8 @@ The tests (`test/*.test.ts(x)`) run against a stand-in for the server command. `
 so `test/fake.ts` answers the mod's process calls the way `test/fake-cmd` would. `test/fake-cmd` is a bash script
 that prints what the real command prints (the same shapes, words and exit codes) and starts nothing. To try the mod
 by hand without a real server, set the `command` option to that script's absolute path. `FAKE_ISO_STATE`
-(`on`, `off`, `busy`, `command-off`) and `FAKE_ISO_WATCH_EXIT` (`0`, `1`, `10`, `11`, `12`) pick what it does.
+(`on`, `off`, `busy`, `command-off`), `FAKE_ISO_WATCH_EXIT` (`0`, `1`, `10`, `11`, `12`, `waiting`) and
+`FAKE_ISO_MENU` pick what it does. Its `watch` lines come in the real command's order.
 
 To type-check, use the `tsconfig.json` from the header of the API's `claude-code.d.ts`, with its `include` naming that
 file and this folder's `hooks`, `types` and `test`. Once a session has loaded the mod, `tsc -p .` also works.

@@ -7,9 +7,13 @@ import type { IsoLine } from '../types'
 export type Taken = {
   /** The line to show; absent for a line that shows nothing (a blank one). */
   line?: Omit<IsoLine, 'n'>
-  /** What identifies it across replays (before the occurrence count); absent for `waiting`. */
-  base?: string
-  /** For `waiting`: what it waits for, to tell a new wait from the same one replayed. */
+  /**
+   * Which kind of line it is for following: `step` is one of the server's steps (asked, says, tool, failed, problem,
+   * report, or a kind a newer command adds), which the server lists append-only and replays in order; `started`,
+   * `waiting`, `ended` and `checks` are the command's own lines about the session.
+   */
+  role?: 'started' | 'step' | 'waiting' | 'ended' | 'checks' | 'note'
+  /** For `waiting`: what it waits for, to tell a new wait from the same one replayed (its time differs each time). */
   waitingKey?: string
   /** From `started`: the session's own facts. */
   started?: { id: string; folder: string; reads: string[]; endBy: number | null }
@@ -51,11 +55,10 @@ export function takeLine(raw: string): Taken {
     o = null
   }
   if (!isObj(o) || typeof o.step !== 'string') {
-    return { line: { kind: 'note', clock: '--:--:--', text: text.trim() }, base: `note|${text.trim()}` }
+    return { line: { kind: 'note', clock: '--:--:--', text: text.trim() }, role: 'note' }
   }
   const kind = o.step
   const clock = clockOf(o.time)
-  const time = typeof o.time === 'number' ? o.time : 0
 
   switch (kind) {
     case 'started': {
@@ -66,7 +69,7 @@ export function takeLine(raw: string): Taken {
       const words = `${id}  ${folder}${reads.length > 0 ? ` (reads ${reads.join(', ')})` : ''}${
         endBy !== null ? `, stops at ${hourMinute(endBy)} at the latest` : ''
       }`
-      return { line: { kind, clock, text: words }, base: `started|${id}`, started: { id, folder, reads, endBy } }
+      return { line: { kind, clock, text: words }, role: 'started', started: { id, folder, reads, endBy } }
     }
     case 'waiting': {
       const menu = isObj(o.menu) ? o.menu : null
@@ -81,9 +84,9 @@ export function takeLine(raw: string): Taken {
           return `${i + 1}. ${tick}${str(one.caption)}${detail ? ` (${detail})` : ''}`
         })
         more.push('answer with isolated_tell and the number of a choice, or in an app')
-        return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, waitingKey }
+        return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey }
       }
-      return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, waitingKey }
+      return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, role: 'waiting', waitingKey }
     }
     case 'report': {
       const lines = strs(o.lines)
@@ -91,18 +94,18 @@ export function takeLine(raw: string): Taken {
       const head = o.isCut === true ? 'what it said last, in its own words (cut):' : 'all of what it said last, in its own words:'
       return {
         line: { kind, clock, text: head, more: lines.length > 0 ? lines : content ? [content] : [] },
-        base: `report|${time}|${content}|${lines.length}`,
+        role: 'step',
       }
     }
     case 'ended': {
-      return { line: { kind, clock, text: str(o.why) || str(o.cause) }, base: `ended|${time}|${str(o.cause)}` }
+      return { line: { kind, clock, text: str(o.why) || str(o.cause) }, role: 'ended' }
     }
     case 'checks': {
       const found = strs(o.found)
       const ran = Array.isArray(o.checks) ? o.checks.length : 0
       return {
         line: { kind, clock, text: found.length > 0 ? `found ${found.length}:` : ran > 0 ? 'nothing found' : 'none ran', ...(found.length > 0 ? { more: found } : {}) },
-        base: `checks|${time}`,
+        role: 'checks',
       }
     }
     default: {
@@ -112,7 +115,7 @@ export function takeLine(raw: string): Taken {
       const content = str(o.content)
       const who = `${helper ? `(helper ${helper}) ` : ''}${tool}`
       const words = tool ? (content ? `${who}: ${content}` : who) : `${who}${content}`
-      return { line: { kind, clock, text: words }, base: `${kind}|${time}|${helper}|${tool}|${content}` }
+      return { line: { kind, clock, text: words }, role: 'step' }
     }
   }
 }

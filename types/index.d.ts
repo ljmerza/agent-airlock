@@ -20,22 +20,27 @@ export type IsoEnd = {
   how: string
 }
 
-/** The one isolated session this Claude Code session follows. */
+/** One isolated session this Claude Code session follows or followed. */
 export type IsoRun = {
   id: string
   folder: string
   reads: string[]
   /** When the server stops it at the latest, ms since the epoch; null while unknown. */
   endBy: number | null
-  /** The last lines taken (at most 400). */
+  /** The last lines taken (at most 200). */
   lines: IsoLine[]
   /** How many lines were taken in all: the newest line's `n`. */
   total: number
   /** The `n` up to which isolated_watch has handed lines to the model. */
   readUpTo: number
-  /** What identifies each step already taken, so a replay from the start shows nothing twice. */
-  seen: string[]
-  /** The last `waiting` taken, so the same wait isn't shown again after a replay. */
+  /**
+   * How many of the server's steps were taken. Its step list is append-only and `watch` replays it from the start
+   * in order each time, so a replay skips that many.
+   */
+  steps: number
+  /** Whether its `started` line was taken. */
+  hasStarted: boolean
+  /** What the last `waiting` taken waits for, so the same wait isn't shown again after a replay. */
   lastWaiting: string | null
   /** Set once `watch` said it ended. */
   end: IsoEnd | null
@@ -43,10 +48,17 @@ export type IsoRun = {
   lost: string | null
 }
 
+/** The sessions taken (a few at most) and the one the pane shows. */
+export type IsoState = {
+  /** The one followed now; another id becomes it only once its `watch` prints `started`. */
+  current: string | null
+  runs: IsoRun[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'isolated-sessions': {
-      run: Shaped<IsoRun | null>
+      sessions: Shaped<IsoState>
     }
   }
 }
