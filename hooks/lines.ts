@@ -1,0 +1,140 @@
+// Reading what `<cmd> isolated watch <id> --json` prints: one JSON object per line, `{ step, time, ... }`.
+// Pure functions, no `$`: the hooks module and the tests both use them.
+
+import type { IsoLine } from '../types'
+
+/** What one printed line comes to. */
+export type Taken = {
+  /** The line to show; absent for a line that shows nothing (a blank one). */
+  line?: Omit<IsoLine, 'n'>
+  /** What identifies it across replays (before the occurrence count); absent for `waiting`. */
+  base?: string
+  /** For `waiting`: what it waits for, to tell a new wait from the same one replayed. */
+  waitingKey?: string
+  /** From `started`: the session's own facts. */
+  started?: { id: string; folder: string; reads: string[]; endBy: number | null }
+}
+
+const two = (n: number): string => `${n}`.padStart(2, '0')
+
+/** HH:MM:SS of a time in ms, local; `--:--:--` when there is none. */
+export function clockOf(time: unknown): string {
+  if (typeof time !== 'number' || !Number.isFinite(time)) return '--:--:--'
+  const d = new Date(time)
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`
+}
+
+/** HH:MM of a time in ms, local. */
+export function hourMinute(time: number): string {
+  const d = new Date(time)
+  return `${two(d.getHours())}:${two(d.getMinutes())}`
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** What `watch` says it waits for, by its `for`. */
+const WAITING: Record<string, string> = {
+  message: 'its turn is done: tell it something, or stop it',
+  answer: 'it has a question that only an app can answer',
+}
+
+/** One line of `watch --json` output. */
+export function takeLine(raw: string): Taken {
+  const text = raw.replace(/\r$/, '')
+  if (text.trim() === '') return {}
+  let o: unknown
+  try {
+    o = JSON.parse(text)
+  } catch {
+    o = null
+  }
+  if (!isObj(o) || typeof o.step !== 'string') {
+    return { line: { kind: 'note', clock: '--:--:--', text: text.trim() }, base: `note|${text.trim()}` }
+  }
+  const kind = o.step
+  const clock = clockOf(o.time)
+  const time = typeof o.time === 'number' ? o.time : 0
+
+  switch (kind) {
+    case 'started': {
+      const id = str(o.ref)
+      const folder = str(o.folder)
+      const reads = strs(o.reads)
+      const endBy = typeof o.endBy === 'number' ? o.endBy : null
+      const words = `${id}  ${folder}${reads.length > 0 ? ` (reads ${reads.join(', ')})` : ''}${
+        endBy !== null ? `, stops at ${hourMinute(endBy)} at the latest` : ''
+      }`
+      return { line: { kind, clock, text: words }, base: `started|${id}`, started: { id, folder, reads, endBy } }
+    }
+    case 'waiting': {
+      const menu = isObj(o.menu) ? o.menu : null
+      const waitingFor = str(o.for)
+      const waitingKey = `${waitingFor}|${JSON.stringify(menu)}`
+      if (menu) {
+        const choices = Array.isArray(menu.choices) ? menu.choices : []
+        const more = choices.map((c, i) => {
+          const one = isObj(c) ? c : {}
+          const tick = typeof one.isTicked === 'boolean' ? (one.isTicked ? '[x] ' : '[ ] ') : ''
+          const detail = str(one.detail)
+          return `${i + 1}. ${tick}${str(one.caption)}${detail ? ` (${detail})` : ''}`
+        })
+        more.push('answer with isolated_tell and the number of a choice, or in an app')
+        return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, waitingKey }
+      }
+      return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, waitingKey }
+    }
+    case 'report': {
+      const lines = strs(o.lines)
+      const content = str(o.content)
+      const head = o.isCut === true ? 'what it said last, in its own words (cut):' : 'all of what it said last, in its own words:'
+      return {
+        line: { kind, clock, text: head, more: lines.length > 0 ? lines : content ? [content] : [] },
+        base: `report|${time}|${content}|${lines.length}`,
+      }
+    }
+    case 'ended': {
+      return { line: { kind, clock, text: str(o.why) || str(o.cause) }, base: `ended|${time}|${str(o.cause)}` }
+    }
+    case 'checks': {
+      const found = strs(o.found)
+      const ran = Array.isArray(o.checks) ? o.checks.length : 0
+      return {
+        line: { kind, clock, text: found.length > 0 ? `found ${found.length}:` : ran > 0 ? 'nothing found' : 'none ran', ...(found.length > 0 ? { more: found } : {}) },
+        base: `checks|${time}`,
+      }
+    }
+    default: {
+      // asked, says, tool, failed, problem, and any kind a newer command adds.
+      const tool = str(o.tool)
+      const helper = str(o.helper)
+      const content = str(o.content)
+      const who = `${helper ? `(helper ${helper}) ` : ''}${tool}`
+      const words = tool ? (content ? `${who}: ${content}` : who) : `${who}${content}`
+      return { line: { kind, clock, text: words }, base: `${kind}|${time}|${helper}|${tool}|${content}` }
+    }
+  }
+}
+
+/** What `watch`'s exit code says, in words; `isEnded` false when it was only not followed to the end. */
+export function exitMeaning(code: number | null, signal: string | null): { isEnded: boolean; how: string } {
+  switch (code) {
+    case 0:
+      return { isEnded: true, how: 'it ended, and the check of its folder found nothing' }
+    case 10:
+      return { isEnded: true, how: 'it ended, and the end check found something: read the checks lines and tell the owner' }
+    case 11:
+      return { isEnded: true, how: 'its time was up: the work may be half done' }
+    case 12:
+      return { isEnded: true, how: 'the server ended it: the ended line says why' }
+    default:
+      return { isEnded: false, how: signal ? `following it stopped (${signal})` : `following it stopped (exit ${code ?? 'unknown'})` }
+  }
+}
+
+/** A line as text: `HH:MM:SS kind     words`, its continuation lines behind a bar. */
+export function lineText(l: IsoLine): string {
+  const head = `${l.clock} ${l.kind.padEnd(8)} ${l.text}`
+  return l.more && l.more.length > 0 ? [head, ...l.more.map((m) => `         | ${m}`)].join('\n') : head
+}

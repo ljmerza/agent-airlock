@@ -1,0 +1,14 @@
+{
+  "name": "isolated-sessions",
+  "version": "0.1.0",
+  "description": "Start, follow, message and stop an isolated session through the server's own command.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "command": {
+      "type": "string",
+      "title": "Isolated-session command",
+      "description": "The server command that runs isolated sessions (its `isolated` subcommands). A name on the PATH or an absolute path.",
+      "default": "hypernova"
+    }
+  }
+}
