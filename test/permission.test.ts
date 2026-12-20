@@ -1,4 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
+import type { Register } from 'claude-code'
+
+import { actingCheckFailed, shellCheckFailed } from '../hooks/register'
 
 import { engine, OPTIONS, said, tool } from './engine'
 import { FAKE, ID, installFake } from './fake'
@@ -28,12 +31,13 @@ test('a deny beneath stands', OPTIONS, async ($, on) => {
   expect((await $.tool.check({ tool: tool('isolated_start'), input: { folder: '/tmp/copy', task: 'x' }, ...CALL })).decision).toBe('deny')
 })
 
-test('where nobody can be asked, start, tell and stop are denied, not asked', OPTIONS, async ($, on) => {
+test('where nobody can be asked the hook still asks: the engine itself turns that ask into a deny', OPTIONS, async ($, on) => {
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'allow' as const }))
+  // A loop with no approver (a subagent, a teammate, bypass mode): the person's own call must not be refused here.
   for (const [name, input] of ACTING) {
-    expect((await $.tool.check({ tool: tool(name), input, tool_use_id: 'toolu_2' })).decision).toBe('deny')
+    expect((await $.tool.check({ tool: tool(name), input, tool_use_id: 'toolu_2' })).decision).toBe('ask')
   }
 })
 
@@ -44,7 +48,41 @@ test('a call that goes straight out (no tool_use_id: a settings hook, a Monitor 
   for (const [name, input] of ACTING) {
     const verdict = await $.tool.check({ tool: tool(name), input, approver: 'person' })
     expect(verdict.decision).toBe('deny')
+    expect(verdict.reason).toContain('would go straight out')
   }
+})
+
+// The kit raises the test's own calls with the engine as `next.origin`, and a plugin whose name starts with `hook:`
+// loads no hooks, so the branch for a settings hook's own MCP call (`next.origin.plugin` "hook:<event>") can't be
+// raised here. It is the same deny as the one above.
+
+/** A plugin of the test's that asks the engine about a call, as a mod's query does. */
+const ASKER: { name: string; register: Register } = {
+  name: 'asker',
+  register: (on) => {
+    on('command.run', { command: 'ask-start' }, async ($) => {
+      const verdict = await $.tool.check({ tool: 'mcp__isolated-sessions__isolated_start', input: { folder: '/tmp/copy', task: 'x' } })
+      return { text: JSON.stringify(verdict) }
+    })
+  },
+}
+
+test('a plugin\u2019s query about start is denied, worded as a question where nothing ran', { ...OPTIONS, plugins: [ASKER] }, async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  const r = await $.command.run({ command: 'ask-start', args: '', origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } })
+  const verdict = JSON.parse(r.text ?? '{}') as { decision?: string; reason?: string }
+  expect(verdict.decision).toBe('deny')
+  expect(verdict.reason).toContain('Only asked about, nothing ran')
+})
+
+test('when the check hook fails, its catch denies start, tell and stop', () => {
+  expect(actingCheckFailed().decision).toBe('deny')
+})
+
+test('when the shell check hook fails, its catch asks', () => {
+  expect(shellCheckFailed().decision).toBe('ask')
 })
 
 test('the reading tools are left to the engine', OPTIONS, async ($, on) => {
@@ -78,6 +116,8 @@ test('Bash running the command’s run, tell or stop (any path to it) is an ask'
     `fake-cmd isolated tell ${ID} "go on"`,
     `cd /tmp && ./bin/fake-cmd  isolated   stop ${ID}`,
     `echo x | fake-cmd isolated tell ${ID}`,
+    `fake-cmd isolated \\\n  stop ${ID}`,
+    `fake-cmd \\\n isolated run --folder /tmp/copy`,
   ]) {
     const verdict = await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })
     expect(verdict.decision, command).toBe('ask')
@@ -92,4 +132,14 @@ test('a Bash deny stays a deny', OPTIONS, async ($, on) => {
   mock.clock(on)
   on('tool.check', () => ({ decision: 'deny' as const, reason: 'no' }))
   expect((await $.tool.check({ tool: 'Bash', input: { command: `fake-cmd isolated stop ${ID}` }, ...CALL })).decision).toBe('deny')
+})
+
+test('a Monitor command that runs the command\u2019s run, tell or stop is an ask too', OPTIONS, async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  const asks = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd isolated tell ${ID} hi` }, ...CALL })
+  expect(asks.decision).toBe('ask')
+  const reads = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd isolated watch ${ID}` }, ...CALL })
+  expect(reads.decision).toBe('allow')
 })

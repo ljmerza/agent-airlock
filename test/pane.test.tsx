@@ -56,6 +56,8 @@ test('the pane shows the followed session: id, folder, its state, the steps colo
     expect((await ui.find({ type: 'Text', text: / waiting  / }))?.props.color).toBe('permission')
     expect(await ui.find({ type: 'Text', text: /\| The tests pass\./ })).toBeDefined()
     expect(await ui.find({ type: 'Box', key: 'line-2' })).toBeDefined()
+    // The report's continuation rows are keyed too (line 6 is the report, after started, asked, tool, says and waiting).
+    expect((await ui.find({ type: 'Box', key: 'line-6-1' }))?.text).toContain('| The tests pass.')
     expect(await ui.find({ type: 'Button', key: 'stop' })).toBeDefined()
     await ui.unmount()
   }

@@ -2,11 +2,11 @@
 import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
-export type Got = { tools: string[]; commands: string[]; panes: string[]; toasts: string[]; invalidates: number }
+export type Got = { tools: string[]; commands: string[]; panes: string[]; toasts: string[]; notes: string[]; invalidates: number }
 export type EngineOptions = { open?: 'placed' | 'unplaced' | 'refused' }
 
 export function engine(on: On, o: EngineOptions = {}): Got {
-  const got: Got = { tools: [], commands: [], panes: [], toasts: [], invalidates: 0 }
+  const got: Got = { tools: [], commands: [], panes: [], toasts: [], notes: [], invalidates: 0 }
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('tool.register', (_$, e) => {
     got.tools.push(e.name)
@@ -25,6 +25,10 @@ export function engine(on: On, o: EngineOptions = {}): Got {
   on('ui.toast', (_$, e) => {
     got.toasts.push(String(e.text))
     return { value: undefined }
+  })
+  on('ui.notify', (_$, e) => {
+    got.notes.push(String(e.text))
+    return { value: { isSent: true as const, channel: 'terminal_bell' as const } }
   })
   on('ui.invalidate', () => {
     got.invalidates += 1
@@ -66,4 +70,14 @@ export const typed = (args: string, kind: 'composer' | 'sdk' | 'bridge' = 'compo
 export async function moving<T>(clock: { advance: (ms: number) => Promise<void> }, call: Promise<T>): Promise<T> {
   await clock.advance(5000)
   return call
+}
+
+/** The state the plugin last wrote, passing each write on to the kit. */
+export function stateLog(on: On): () => import('../types').IsoState | undefined {
+  let last: unknown
+  on('state.set', (_$, e, next) => {
+    last = e.value
+    return next(e)
+  })
+  return () => (last as { value: import('../types').IsoState } | undefined)?.value
 }

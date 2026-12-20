@@ -150,3 +150,25 @@ test('a missing command: clear words for every tool, one try each', MISSING, asy
   }
   expect(calls).toHaveLength(5)
 })
+
+test('a timeout told only by the time it took (no "timed out" in the error) is still a timeout', OPTIONS, async ($, on) => {
+  engine(on)
+  const clock = mock.clock(on)
+  installFake(on, { hangQuietly: ['tell'], clock })
+  const pending = run($, 'isolated_tell', { id: ID, message: 'hi' })
+  await clock.advance(150_000)
+  const r = (await pending).deny ?? ''
+  expect(r).toContain('may still have gone through')
+  expect(r).not.toContain('could not be run')
+})
+
+test('Esc while a start waits: it stopped waiting, and the session may still be starting', OPTIONS, async ($, on) => {
+  engine(on)
+  installFake(on, { abort: ['run'] })
+  mock.clock(on)
+  const r = (await run($, 'isolated_start', { folder: '/tmp/copy', task: 'x' })).deny ?? ''
+  expect(r).toContain('stopped waiting')
+  expect(r).toContain('may still be starting')
+  expect(r).toContain('isolated_status')
+  expect(r).not.toContain('could not be run')
+})

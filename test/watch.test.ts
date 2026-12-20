@@ -231,6 +231,8 @@ test('it says when the followed session waits and when it ends, in its own words
   await moving(clock, run($, 'isolated_watch', { id: ID }))
   expect(got.toasts).toEqual(['Isolated session 11111111 waits for you.', 'Isolated session 11111111 ended.'])
   expect(got.toasts.join(' ')).not.toContain('Ignore')
+  // A native notification too, with the same fixed words.
+  expect(got.notes).toEqual(['Isolated session 11111111 waits for you.', 'Isolated session 11111111 ended.'])
 })
 
 test('session.start twice in one load keeps one timer', OPTIONS, async ($, on) => {
@@ -248,7 +250,7 @@ test('session.start twice in one load keeps one timer', OPTIONS, async ($, on) =
 
 /** The kit's state, seeded with what an earlier load of the mod stored, as a reload keeps it. */
 function seeded(on: On, value: IsoState): void {
-  let cur: { value: unknown; version: number } = { value: { shape: 'sessions-1', value }, version: 1 }
+  let cur: { value: unknown; version: number } = { value: { shape: 'sessions-2', value }, version: 1 }
   on('state.get', () => ({ value: cur }))
   on('state.set', (_$, e) => {
     if (e.ifVersion !== undefined && e.ifVersion !== cur.version) return { value: { isSet: false as const, version: cur.version } }
@@ -265,6 +267,7 @@ test('after a reload it follows on, skipping the steps it had already taken', OP
     runs: [
       {
         id: ID, folder: FOLDER, reads: [], endBy: T + 1800000, total: 3, readUpTo: 3, steps: 2, hasStarted: true,
+        lastStep: { kind: 'tool', time: T + 2000 }, replayOff: false, keys: null, hasEnded: false, hasChecks: false, shown: [],
         lastWaiting: null, end: null, lost: null,
         lines: [
           { n: 1, kind: 'started', clock: '00:00:00', text: ID },
