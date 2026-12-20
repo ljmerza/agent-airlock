@@ -9,10 +9,15 @@ export type Taken = {
   line?: Omit<IsoLine, 'n'>
   /**
    * Which kind of line it is for following: `step` is one of the server's steps (asked, says, tool, failed, problem,
-   * report, or a kind a newer command adds), which the server lists append-only and replays in order; `started`,
-   * `waiting`, `ended` and `checks` are the command's own lines about the session.
+   * report), which the server lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
+   * never counted as a step); `started`, `waiting`, `ended` and `checks` are the command's own lines about the session;
+   * `note` is a line that is no JSON.
    */
-  role?: 'started' | 'step' | 'waiting' | 'ended' | 'checks' | 'note'
+  role?: 'started' | 'step' | 'other' | 'waiting' | 'ended' | 'checks' | 'note'
+  /** The server's own key for a step (or a line of another kind), when the command prints one. */
+  key?: string
+  /** The time `watch` gave the line, in ms; 0 when it gave none. */
+  time?: number
   /** For `waiting`: what it waits for, to tell a new wait from the same one replayed (its time differs each time). */
   waitingKey?: string
   /** From `started`: the session's own facts. */
@@ -36,6 +41,9 @@ export function hourMinute(time: number): string {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+/** The kinds of step the server lists; any other kind is shown but not counted. */
+const STEP_KINDS = new Set(['asked', 'says', 'tool', 'failed', 'problem', 'report'])
+
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
 /** What `watch` says it waits for, by its `for`. */
@@ -59,6 +67,8 @@ export function takeLine(raw: string): Taken {
   }
   const kind = o.step
   const clock = clockOf(o.time)
+  const time = typeof o.time === 'number' ? o.time : 0
+  const key = typeof o.key === 'string' && o.key !== '' ? { key: o.key } : {}
 
   switch (kind) {
     case 'started': {
@@ -95,6 +105,8 @@ export function takeLine(raw: string): Taken {
       return {
         line: { kind, clock, text: head, more: lines.length > 0 ? lines : content ? [content] : [] },
         role: 'step',
+        time,
+        ...key,
       }
     }
     case 'ended': {
@@ -109,13 +121,13 @@ export function takeLine(raw: string): Taken {
       }
     }
     default: {
-      // asked, says, tool, failed, problem, and any kind a newer command adds.
+      // asked, says, tool, failed, problem, and any kind a newer command adds (shown, not counted).
       const tool = str(o.tool)
       const helper = str(o.helper)
       const content = str(o.content)
       const who = `${helper ? `(helper ${helper}) ` : ''}${tool}`
       const words = tool ? (content ? `${who}: ${content}` : who) : `${who}${content}`
-      return { line: { kind, clock, text: words }, role: 'step' }
+      return { line: { kind, clock, text: words }, role: STEP_KINDS.has(kind) ? 'step' : 'other', time, ...key }
     }
   }
 }

@@ -20,20 +20,31 @@ never runs docker. It runs the command, shows what the command prints and passes
 | `isolated_stop` | `{ id }`: ends it and removes its container | **always asks** |
 
 Start, tell and stop are marked destructive. A `tool.check` hook turns any allow (a rule or a mode) into an ask, so the
-person says yes each time. A deny still stands. Where nobody can be asked, or the call would go straight out without
-an ask (a settings hook's own MCP call, a Monitor watch), they are denied. A Bash command that runs the configured
-command's `isolated run`, `tell` or `stop` (by any path to it) is turned into an ask the same way, and the guide tells
-the model to use the tools, never those shell commands. The start tool tells the model to start one only when the
-owner asked for it or agreed to it in this conversation, and to give it a git copy made as the guide says, never the
-real folder.
+person says yes each time. A deny still stands. Where nobody can be asked, Claude Code itself turns that ask into a
+deny. A call that is only asked about (a plugin's query) or would go straight out without a prompt (a settings hook's
+own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fails, it denies.
+
+The guide tells the model to use the tools, never the command's `isolated run`, `tell` or `stop` in a shell. As a
+backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the configured
+command (its name, or any path ending in it, quoted or not) followed by `isolated run`, `tell` or `stop`, lines
+joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+(`$CMD isolated run`), an alias or a shell function, `eval` or text built at run time, another interpreter (Python,
+Node) or a script file that runs it, or a direct call to the server's HTTP API. If that hook fails, it asks.
+
+The start tool tells the model to start one only when the owner asked for it or agreed to it in this conversation,
+and to give it a git copy made as the guide says, never the real folder.
 
 **A pane** (`Isolated session`) that opens when a start succeeds. It shows the id, the folder, the minutes left and the
 latest steps, coloured by kind. Its Stop button asks for confirmation in Claude Code's own dialog before it stops anything.
 If the pane can't be shown (a narrow terminal) the start's result says so and points to `/isolated watch`.
-The steps come from `watch --json`, run in the background as work of its own. The server lists a session's steps
-append-only and replays them from the start each time it is followed, so the mod keeps how many it took and skips
-that many. After a reload of the mod, it carries on from where it was. A short toast says when the followed session
-waits for you or has ended (never the agent's words). Watching another id doesn't take the pane over until that id's
+The steps come from `watch --json`, run in the background from the session's start. Each time a session is followed,
+the server replays it from the start. Where a step line carries the server's `key`, the mod skips the keys it has
+already taken. It keeps them in a compact form, for the current session only: the highest step number per
+transcript file, plus a list of reports (`types/index.d.ts` says what it assumes of the keys). Where a line has no
+key, it skips by the number of steps taken. If the replay doesn't line up where it left off, it says the replay may
+be off. `ended`, `checks`, lines that are no JSON and kinds it doesn't know are shown once and never counted as
+steps. After a reload of the mod, it carries on from where it was. A toast and a native notification say when the
+followed session waits for you or has ended. They use fixed words, never the agent's. Watching another id doesn't take the pane over until that id's
 `watch` says it started; then the old `watch` is ended.
 
 **`/isolated`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`.

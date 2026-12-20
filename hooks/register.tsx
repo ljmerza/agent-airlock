@@ -5,7 +5,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
 
-import type { IsoLine, IsoRun, IsoState } from '../types'
+import type { IsoKeys, IsoLine, IsoRun, IsoState } from '../types'
 import { exitMeaning, hourMinute, lineText, takeLine, type Taken } from './lines'
 
 const PANE = 'isolated-session'
@@ -18,8 +18,9 @@ const WATCH_WAIT_MS = 3000
 /** How often following that was cut off is taken up again by the timer before it waits to be asked. */
 const PICK_UP_MAX = 3
 
+// The tag changes when a run's fields change: a value an earlier version stored reads as nothing taken.
 const sessionsAtom = atom({ plugin: 'isolated-sessions', key: 'sessions' } as const, { current: null, runs: [] } as IsoState, {
-  shape: 'sessions-1',
+  shape: 'sessions-2',
 })
 
 const GUIDE_TOOL = 'mcp__isolated-sessions__isolated_guide'
@@ -121,6 +122,11 @@ const isAbort = (err: unknown): boolean => (err instanceof Error && err.name ===
 const short = (id: string): string => id.slice(0, 8)
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
+/** What the model and the pane say when a replay without step keys didn't line up where it left off. */
+const REPLAY_OFF =
+  '(The replay may be off: when it was followed again, the step where it had left off was not the same, so some ' +
+  'lines may be missing or shown twice.)'
+
 /** What the model reads where one of the tool hooks failed. */
 const toolFailed = () => ({
   deny: 'isolated-sessions failed inside this tool. Run isolated_status to see what runs before trying anything again.',
@@ -148,6 +154,10 @@ const timedOut = (ms: number): string =>
   `The isolated-session command did not answer within ${Math.round(ms / 1000)} s. It may still have gone through: ` +
   'check isolated_status and isolated_watch before trying again, and don’t resend blindly.'
 
+const stoppedWaiting = (err: unknown): string =>
+  `Claude Code stopped waiting for the isolated-session command (${errText(err)}). It may still be starting, or have ` +
+  'gone through: check isolated_status and isolated_watch before trying again, and don\u2019t resend blindly.'
+
 /** Runs `<cmd> isolated <args>` once: its output, or why not in words. Never retries. */
 async function call($: EngineInterface, args: string[], init: { stdin?: string; timeoutMs: number; env?: Record<string, string> }): Promise<Ran> {
   if (cmd === '') return { ok: false, why: couldNotRun('') }
@@ -157,6 +167,8 @@ async function call($: EngineInterface, args: string[], init: { stdin?: string; 
     r = await $.process.run([cmd, 'isolated', ...args], { stdin: init.stdin, timeoutMs: init.timeoutMs, env: init.env })
   } catch (err) {
     // A program that can't start fails at once; one that ran out of time took all of it.
+    // Esc (the dispatch's abort) stops the waiting, not the command.
+    if (isAbort(err)) return { ok: false, why: stoppedWaiting(err) }
     const took = (await $.clock.now()) - t0
     const isTimeout = took >= init.timeoutMs - 1000 || /timed? ?out/i.test(errText(err))
     return { ok: false, why: isTimeout ? timedOut(init.timeoutMs) : couldNotRun(err) }
@@ -173,7 +185,9 @@ async function call($: EngineInterface, args: string[], init: { stdin?: string; 
 function runsActing(command: string): boolean {
   if (cmd === '') return false
   const name = cmd.split('/').pop() ?? cmd
-  return new RegExp(`(?:^|[\\s;&|()\`'"/])${escapeRe(name)}['"]?\\s+isolated\\s+(?:run|tell|stop)\\b`).test(command)
+  // A line continued with a backslash is one command to the shell.
+  const line = command.replace(/\\\r?\n/g, ' ')
+  return new RegExp(`(?:^|[\\s;&|()\`'"/])${escapeRe(name)}['"]?\\s+isolated\\s+(?:run|tell|stop)\\b`).test(line)
 }
 
 /** The session's name for itself, which the server keeps as a label beside a start; none where it can't be had. */
@@ -186,8 +200,40 @@ async function labelEnv($: EngineInterface): Promise<Record<string, string>> {
   }
 }
 
+/** A key's shape as the server makes it: `<file>:<n>`, or `<file>:<n>:report` (types/index.d.ts says what is assumed). */
+const KEY_SHAPE = /^(.+):(\d+)(:report)?$/
+
+function emptyKeys(from: number): IsoKeys {
+  return { tops: {}, reports: [], other: [], from }
+}
+
+function keyTaken(k: IsoKeys, key: string): boolean {
+  const m = KEY_SHAPE.exec(key)
+  if (!m) return k.other.includes(key)
+  if (m[3]) return k.reports.includes(`${m[1]}:${m[2]}`)
+  return (k.tops[m[1]!] ?? -1) >= Number(m[2])
+}
+
+function keyAdd(k: IsoKeys, key: string): IsoKeys {
+  const m = KEY_SHAPE.exec(key)
+  if (!m) return { ...k, other: [...k.other.filter((x) => x !== key), key].slice(-2000) }
+  if (m[3]) return { ...k, reports: [...k.reports.filter((x) => x !== `${m[1]}:${m[2]}`), `${m[1]}:${m[2]}`].slice(-500) }
+  return { ...k, tops: { ...k.tops, [m[1]!]: Math.max(k.tops[m[1]!] ?? -1, Number(m[2])) } }
+}
+
+/** [st] with [current] as the current run: only it keeps its keys (it starts a book from its count if it had none). */
+function withCurrent(st: IsoState, current: string | null): IsoState {
+  return {
+    current,
+    runs: st.runs.map((r) => (r.id === current ? (r.keys ? r : { ...r, keys: emptyKeys(r.steps) }) : r.keys ? { ...r, keys: null } : r)),
+  }
+}
+
 function fresh(id: string, folder = '', reads: string[] = [], endBy: number | null = null): IsoRun {
-  return { id, folder, reads, endBy, lines: [], total: 0, readUpTo: 0, steps: 0, hasStarted: false, lastWaiting: null, end: null, lost: null }
+  return {
+    id, folder, reads, endBy, lines: [], total: 0, readUpTo: 0, steps: 0, lastStep: null, replayOff: false, keys: emptyKeys(0),
+    hasStarted: false, hasEnded: false, hasChecks: false, shown: [], lastWaiting: null, end: null, lost: null,
+  }
 }
 
 /** [st] with [run] in place of the entry of its id (added if there was none), keeping a few at most. */
@@ -219,6 +265,12 @@ function endOthers(keep: string): void {
   }
 }
 
+/** Says [text] (fixed words, never the agent's) as a toast and a native notification. */
+function tell($: EngineInterface, text: string): void {
+  $.ui.toast(text)
+  void $.ui.notify(text, { title: 'Isolated session' }).catch(() => undefined)
+}
+
 /** One follow's count of what it read, for skipping a replay. */
 type Pass = { steps: number; sawEnded: boolean }
 
@@ -241,34 +293,79 @@ async function absorb($: EngineInterface, id: string, raws: string[], pass: Pass
     isNewWait = false
     isStarted = false
     const added: IsoLine[] = []
-    let { total, lastWaiting, folder, reads, endBy, steps, hasStarted } = r
+    let { total, lastWaiting, folder, reads, endBy, steps, lastStep, replayOff, keys, hasStarted, hasEnded, hasChecks, shown } = r
+    /** A line of no step: new unless the same kind and words were shown (or its key taken). */
+    const isNewOther = (t: Taken): boolean => {
+      if (t.key !== undefined) {
+        keys ??= emptyKeys(steps)
+        const isNew = !keyTaken(keys, t.key)
+        keys = keyAdd(keys, t.key)
+        return isNew
+      }
+      const sig = `${t.line?.kind}|${t.line?.text}`
+      if (shown.includes(sig)) return false
+      shown = [...shown, sig].slice(-50)
+      return true
+    }
     for (const t of items) {
-      if (t.role === 'started') {
-        isStarted = true
-        folder = t.started?.folder || folder
-        reads = t.started?.reads ?? reads
-        endBy = t.started?.endBy ?? endBy
-        if (hasStarted) continue
-        hasStarted = true
-      } else if (t.role === 'step') {
-        if (t.ord <= steps) continue
-        steps = t.ord
-        // A report belongs to the turn its waiting line ends: only a new step of work makes a wait new again.
-        if (t.line?.kind !== 'report') lastWaiting = null
-      } else if (t.role === 'waiting') {
-        if (t.waitingKey === lastWaiting) continue
-        lastWaiting = t.waitingKey ?? null
-        isNewWait = true
+      switch (t.role) {
+        case 'started':
+          isStarted = true
+          folder = t.started?.folder || folder
+          reads = t.started?.reads ?? reads
+          endBy = t.started?.endBy ?? endBy
+          if (hasStarted) continue
+          hasStarted = true
+          break
+        case 'step': {
+          let isNew: boolean
+          if (t.key !== undefined) {
+            keys ??= emptyKeys(steps)
+            // Steps taken before the keys were kept are skipped by count; after that, by key.
+            isNew = t.ord > keys.from && !keyTaken(keys, t.key)
+            keys = keyAdd(keys, t.key)
+          } else {
+            isNew = t.ord > steps
+            // Where it left off, the replay must show the same step it took last; if not, lines may be missing or twice.
+            if (t.ord === steps && lastStep && (lastStep.kind !== t.line?.kind || lastStep.time !== t.time)) replayOff = true
+          }
+          if (!isNew) continue
+          steps = Math.max(steps, t.ord)
+          lastStep = { kind: t.line?.kind ?? '', time: t.time ?? 0 }
+          // A report belongs to the turn its waiting line ends: only a new step of work makes a wait new again.
+          if (t.line?.kind !== 'report') lastWaiting = null
+          break
+        }
+        case 'other':
+        case 'note':
+          if (!isNewOther(t)) continue
+          break
+        case 'waiting':
+          if (t.waitingKey === lastWaiting) continue
+          lastWaiting = t.waitingKey ?? null
+          isNewWait = true
+          break
+        case 'ended':
+          if (hasEnded) continue
+          hasEnded = true
+          break
+        case 'checks':
+          if (hasChecks) continue
+          hasChecks = true
+          break
       }
       total += 1
       added.push({ n: total, ...t.line! })
     }
-    const next = { ...r, folder, reads, endBy, total, lastWaiting, steps, hasStarted, lines: [...r.lines, ...added].slice(-MAX_LINES) }
+    const next: IsoRun = {
+      ...r, folder, reads, endBy, total, lastWaiting, steps, lastStep, replayOff, keys, hasStarted, hasEnded, hasChecks, shown,
+      lines: [...r.lines, ...added].slice(-MAX_LINES),
+    }
     // Following switches to this id once its watch says it started.
-    return { ...withRun(st, next), current: isStarted ? id : st.current }
+    return withCurrent(withRun(st, next), isStarted ? id : st.current)
   })
   if (isStarted) endOthers(id)
-  if (isNewWait && (await read($, sessionsAtom)).current === id) $.ui.toast(`Isolated session ${short(id)} waits for you.`)
+  if (isNewWait && (await read($, sessionsAtom)).current === id) tell($, `Isolated session ${short(id)} waits for you.`)
 }
 
 /**
@@ -332,7 +429,7 @@ async function follow($: EngineInterface, id: string): Promise<void> {
   const said = stderr.trim()
   if (m.isEnded && pass.sawEnded) {
     await changeRun($, id, (r) => ({ ...r, end: { code, how: m.how } }))
-    if ((await read($, sessionsAtom)).current === id) $.ui.toast(`Isolated session ${short(id)} ended.`)
+    if ((await read($, sessionsAtom)).current === id) tell($, `Isolated session ${short(id)} ended.`)
     return
   }
   const how = !pass.sawEnded && (code === 0 || m.isEnded) ? `watch stopped without saying it ended (exit ${code})` : m.how
@@ -340,7 +437,11 @@ async function follow($: EngineInterface, id: string): Promise<void> {
 }
 
 /** Follows [id] as work of its own, past the hook that asked for it. */
+/** Starts following on the `$` of this load's session.start, set there (the docs' session-long child); null before. */
+let followFromStart: ((id: string) => void) | null = null
+
 function followLater($: EngineInterface, id: string): void {
+  if (followFromStart) return followFromStart(id)
   // Nothing of it is left unhandled: once the module unloads, `$` refuses, and that ends the work quietly.
   $.clock.after(0, () => void follow($, id).catch(() => undefined))
 }
@@ -352,7 +453,7 @@ async function followId($: EngineInterface, id: string): Promise<void> {
   await update($, sessionsAtom, (st) => {
     const r = runOf(st, id)
     const next = r ? (r.end ? r : { ...r, lost: null }) : fresh(id)
-    return { ...withRun(st, next), current: st.current ?? id }
+    return withCurrent(withRun(st, next), st.current ?? id)
   })
   const r = runOf(await read($, sessionsAtom), id)
   if (r && !r.end && !followers.has(id)) followLater($, id)
@@ -400,6 +501,15 @@ async function confirmStop($: EngineInterface, id: string): Promise<void> {
   const done = await stopRun($, id)
   $.ui.toast(done.ok ? 'Isolated session stopped.' : done.why)
 }
+
+/** What the check on start, tell and stop answers when it fails: a deny. */
+export const actingCheckFailed = () => ({ decision: 'deny' as const, reason: 'isolated-sessions could not check this call.' })
+
+/** What the check on a shell command answers when it fails: an ask, so a command it couldn't read goes to the person. */
+export const shellCheckFailed = () => ({
+  decision: 'ask' as const,
+  reason: 'isolated-sessions could not check whether this runs an isolated session\u2019s start, message or stop.',
+})
 
 /** Who may type `/isolated stop`: the person, at the terminal or through the Remote Control bridge. */
 const PERSON = new Set(['composer', 'bridge'])
@@ -457,6 +567,9 @@ export const register: Register = (on, options) => {
     const r = runOf(now, now.current)
     if (r && !r.end && r.lost === null) followLater($, r.id)
     // Minutes left move on even when nothing new comes; following cut off mid-way is taken up again.
+    followFromStart = (id) => {
+      $.clock.after(0, () => void follow($, id).catch(() => undefined))
+    }
     timer?.cancel()
     timer = $.clock.every(30_000, () => void tick($).catch(() => undefined))
     return next(e)
@@ -470,22 +583,31 @@ export const register: Register = (on, options) => {
   })
 
   // Start, tell and stop always go to a person: a rule or a mode that would allow them becomes an ask. Where nobody
-  // can be asked, or the call goes straight out (a settings hook's own MCP call, a Monitor watch, a query: no
-  // tool_use_id, where an ask would let it run), they are denied. A deny stands. If this hook fails, it denies.
+  // can be asked, the engine itself makes that ask a deny ("Where nobody can be asked it is a deny": ToolCheckResult's
+  // `plugin` doc in the API types), so this hook doesn't second-guess `approver`. A call with no tool_use_id is asked
+  // about but never prompted: a query (nothing runs), or one that goes straight out (a settings hook's own MCP call,
+  // a Monitor watch), where an ask would let it run; it is denied. A deny beneath stands. If this hook fails, it denies.
   on('tool.check', { tool: ASKING }, async ($, e, next) => {
     const verdict = await next(e)
     if (verdict.decision === 'deny') return verdict
-    if (e.tool_use_id === undefined || next.origin.plugin.startsWith('hook:')) {
-      return { decision: 'deny' as const, reason: 'An isolated session acts only on a call the owner is asked about; this one would go straight out.' }
-    }
-    if (e.approver === undefined) {
-      return { decision: 'deny' as const, reason: 'Nobody can be asked here, and an isolated session needs the owner\u2019s yes each time.' }
+    if (e.tool_use_id === undefined) {
+      // `next.origin` names who raised it: the engine (a Monitor watch), `hook:<event>` (a settings hook's call), or
+      // a plugin, whose own question about it is a query.
+      const origin = next.origin.plugin
+      const isStraightOut = origin === 'engine' || origin.startsWith('hook:')
+      return {
+        decision: 'deny' as const,
+        reason: isStraightOut
+          ? 'An isolated session acts only on a call the owner is asked about; this one would go straight out.'
+          : 'Only asked about, nothing ran: an isolated session acts only on a call the owner is asked about in a dialog.',
+      }
     }
     return { decision: 'ask' as const, reason: 'An isolated session acts on its own: the owner says yes each time.' }
-  }).catch(() => ({ decision: 'deny' as const, reason: 'isolated-sessions could not check this call.' }))
+  }).catch(actingCheckFailed)
 
-  // A shell command that runs the command's run, tell or stop is the same act: it asks too. A deny stands.
-  on('tool.check', { tool: 'Bash' }, async ($, e, next) => {
+  // A shell command (Bash, or a Monitor watch's command) that runs the command's run, tell or stop is the same act:
+  // it asks too. A deny stands. If this hook fails, it asks.
+  on('tool.check', { tool: ['Bash', 'Monitor'] }, async ($, e, next) => {
     const verdict = await next(e)
     const command = (e.input as { command?: unknown } | null)?.command
     if (verdict.decision === 'deny' || typeof command !== 'string' || !runsActing(command)) return verdict
@@ -493,7 +615,7 @@ export const register: Register = (on, options) => {
       decision: 'ask' as const,
       reason: 'This runs an isolated session\u2019s start, message or stop: the owner says yes each time (the isolated_* tools are the way).',
     }
-  }).catch(($, e, next) => next(e))
+  }).catch(shellCheckFailed)
 
   on('tool.run', { tool: GUIDE_TOOL }, async ($) => {
     const r = await call($, ['guide'], { timeoutMs: 15_000 })
@@ -537,7 +659,7 @@ export const register: Register = (on, options) => {
     const runReads = Array.isArray(o.reads) ? o.reads.filter((x): x is string => typeof x === 'string') : reads
     const endBy = typeof o.endBy === 'number' ? o.endBy : null
     pickedUp.set(id, 0)
-    await update($, sessionsAtom, (st) => ({ ...withRun({ ...st, current: id }, fresh(id, runFolder, runReads, endBy)), current: id }))
+    await update($, sessionsAtom, (st) => withCurrent(withRun({ ...st, current: id }, fresh(id, runFolder, runReads, endBy)), id))
     endOthers(id)
     followLater($, id)
     const pane = await openPane($)
@@ -567,6 +689,7 @@ export const register: Register = (on, options) => {
     await changeRun($, id, (now) => ({ ...now, readUpTo: Math.max(now.readUpTo, r.total) }))
     const parts = [`Isolated session ${id}. ${OWN_WORDS}`]
     if (dropped > 0) parts.push(`(${dropped} earlier lines are no longer kept.)`)
+    if (r.replayOff) parts.push(REPLAY_OFF)
     parts.push(newLines.length > 0 ? newLines.map(lineText).join('\n') : 'Nothing new.')
     if (r.end) parts.push(`It has ended: ${r.end.how}.`)
     else if (r.lost) parts.push(`Not followed now: ${r.lost}. Call isolated_watch again to follow it from the start (lines already shown are skipped).`)
@@ -651,6 +774,7 @@ export const register: Register = (on, options) => {
       <Box flexDirection="column">
         <Text bold>Isolated session {r.id}</Text>
         <Text color={stateColor}>{state}</Text>
+        {r.replayOff && <Text color="warning">{REPLAY_OFF}</Text>}
         <Text dimColor>
           {r.folder || '(folder not known yet)'}
           {r.reads.length > 0 ? ` (reads ${r.reads.join(', ')})` : ''}
@@ -662,8 +786,10 @@ export const register: Register = (on, options) => {
               <Text color={KIND_COLOR[l.kind]} dimColor={l.kind === 'tool'}>
                 {`${l.clock} ${l.kind.padEnd(8)} ${l.text}`}
               </Text>
-              {(l.more ?? []).map((m) => (
-                <Text color={KIND_COLOR[l.kind]}>{`         | ${m}`}</Text>
+              {(l.more ?? []).map((m, i) => (
+                <Box key={`line-${l.n}-${i}`}>
+                  <Text color={KIND_COLOR[l.kind]}>{`         | ${m}`}</Text>
+                </Box>
               ))}
             </Box>
           ))}

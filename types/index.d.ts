@@ -38,14 +38,41 @@ export type IsoRun = {
    * in order each time, so a replay skips that many.
    */
   steps: number
-  /** Whether its `started` line was taken. */
+  /** Kind and time of the last step taken: where a replay without keys must line up. */
+  lastStep: { kind: string; time: number } | null
+  /** Set when a replay without keys didn't line up where it left off: lines may be missing or shown twice. */
+  replayOff: boolean
+  /** The step keys taken, for the current run only (dropped when another run becomes current). */
+  keys: IsoKeys | null
+  /** Whether its `started`, `ended` and `checks` lines were taken: a replay never adds them again. */
   hasStarted: boolean
+  hasEnded: boolean
+  hasChecks: boolean
+  /** Lines that are no JSON, or of a kind without a key, already shown (kind and words, the last 50). */
+  shown: string[]
   /** What the last `waiting` taken waits for, so the same wait isn't shown again after a replay. */
   lastWaiting: string | null
   /** Set once `watch` said it ended. */
   end: IsoEnd | null
   /** Set when following it failed (the command lost it, or couldn't run); cleared when following starts again. */
   lost: string | null
+}
+
+/**
+ * The step keys taken, kept small. What it assumes of the server's keys (iso/command-steps.ts): a step's key is
+ * `<transcript file>:<n>`, its number counting up from 0 within that file, each once, so a key is taken when its number
+ * is above the highest taken for its file; a report's key is `<file>:<n>:report`, `<n>` its `says` step's number, kept as
+ * a list. Any other key goes into a plain list of the last 2000.
+ */
+export type IsoKeys = {
+  /** The highest number taken per transcript file. */
+  tops: Record<string, number>
+  /** The reports taken, as `<file>:<n>` (the last 500). */
+  reports: string[]
+  /** Keys of no known shape (the last 2000). */
+  other: string[]
+  /** Replayed steps up to this count were taken before the keys were kept, and are skipped by count. */
+  from: number
 }
 
 /** The sessions taken (a few at most) and the one the pane shows. */
