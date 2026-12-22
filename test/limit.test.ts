@@ -44,14 +44,14 @@ test('the option is handed to run, status and guide with --max', THREE, async ($
   await run($, 'airlock_guide')
   expect(argv('guide')).toEqual(['guide', '--max', '3'])
   await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x' })
-  expect(argv('run')).toEqual(['run', '--folder', '/tmp/copy', '--max', '3', '--json'])
+  expect(argv('run')).toEqual(['run', '--folder', '/tmp/copy', '--max', '3', '--copy', '--json'])
 })
 
 for (const maxSessions of ['not set', '2']) {
   test(`with maxSessions "${maxSessions}" nothing is handed over: the command’s own limit holds`, { options: { command: FAKE, maxSessions } }, async ($, on) => {
     const { argv } = await session($, on, { limit: '5' })
     await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x' })
-    expect(argv('run')).toEqual(['run', '--folder', '/tmp/copy', '--json'])
+    expect(argv('run')).toEqual(['run', '--folder', '/tmp/copy', '--copy', '--json'])
     expect(argv('status')).toEqual(['status'])
     expect(await slash($, 'limit')).toBe('Isolated sessions at once: 5 (the command’s own limit; the mod’s maxSessions isn’t set).')
     expect(await paneText($)).toBe('At most 5 at once.')

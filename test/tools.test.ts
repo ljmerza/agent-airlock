@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
 import { engine, MISSING, OPTIONS, run, said } from './engine'
-import { FAKE, ID, installFake } from './fake'
+import { COPY, FAKE, ID, installFake } from './fake'
 
 test('session start registers the six tools and the command', OPTIONS, async ($, on) => {
   const got = engine(on)
@@ -38,10 +38,10 @@ test('airlock_start runs the command with the task on stdin, opens the pane, the
   const task = 'Fix the failing tests. Change only src/.'
   const r = await run($, 'airlock_start', { folder: '/tmp/copy', task, minutes: 45, read: ['/tmp/docs'] })
   expect(r.deny).toBeUndefined()
-  expect(said(r)).toContain(`Started isolated session ${ID} in /tmp/copy`)
+  expect(said(r)).toContain(`Started isolated session ${ID} in ${COPY}`)
   expect(said(r)).toContain('The pane shows it live.')
   const started = calls.find((c) => c.argv[1] === 'run')
-  expect(started?.argv).toEqual([FAKE, 'run', '--folder', '/tmp/copy', '--read', '/tmp/docs', '--minutes', '45', '--json'])
+  expect(started?.argv).toEqual([FAKE, 'run', '--folder', '/tmp/copy', '--read', '/tmp/docs', '--copy', '--minutes', '45', '--json'])
   expect(started?.stdin).toBe(task)
   expect(started?.argv.join(' ')).not.toContain('Fix the failing')
   expect(got.panes).toEqual(['agent-airlock'])

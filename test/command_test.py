@@ -1,5 +1,6 @@
 """The command's own tests: `python3 -m unittest discover -s test -p '*_test.py'`. No Docker, no sign-in, no network:
 test/stand-ins has a `docker`, a `claude` and an `ip`, and every run uses a throwaway home and state folder."""
+import contextlib
 import glob
 import json
 import os
@@ -338,6 +339,229 @@ class MaxFlag(Case):
         for words in (["status", "--max", "2"], ["guide", "--max"], ["run", "--folder", "/x", "--max", "0", "t"],
                       ["status", "--max", "1", "--max", "3"]):
             self.cmd(*words, code=2)
+
+
+class Copies(Case):
+    """`run --copy` and `copies`, with real git."""
+
+    def tree(self, folder):
+        """Everything in a folder, its .git too: what would show that something was written."""
+        found = {}
+        for d, dirs, files in os.walk(folder):
+            for n in dirs + files:
+                p = os.path.join(d, n)
+                st = os.lstat(p)
+                data = None
+                if os.path.isfile(p):
+                    with open(p, "rb") as f:
+                        data = f.read()
+                found[os.path.relpath(p, folder)] = (st.st_mode, st.st_mtime_ns, data)
+        return found
+
+    def project(self):
+        self.setup_done()
+        return self.copy("project")
+
+    def copied(self, source, task="Fix it.", *flags, **env):
+        return self.start(source, task, "--copy", *flags, **env)
+
+    def commit(self, folder, name="more.txt"):
+        self.write(folder, name, "x\n")
+        self.git(folder, "add", name)
+        self.git(folder, "commit", "-qm", "more")
+
+    def finished(self):
+        source = self.project()
+        r = self.copied(source)
+        self.cmd("stop", r["ref"])
+        return source, r["copy"]
+
+    def kept(self, c, *words):
+        r = self.cmd("copies", "remove", c["id"], code=1)
+        for w in words:
+            self.assertIn(w, r.stderr)
+        self.assertTrue(os.path.isdir(c["path"]))
+
+    def test_a_clone_of_its_own_and_nothing_written_to_the_source(self):
+        source = self.project()
+        ran = os.path.join(self.tmp, "ran")
+        # Programs the source's own git config names: none of them runs.
+        self.git(source, "config", "core.fsmonitor", "touch %s; false" % ran)
+        self.git(source, "config", "filter.x.clean", "touch %s; cat" % ran)
+        self.write(source, ".git/info/attributes", "* filter=x\n")
+        self.write(source, "readme.txt", "changed, not committed\n")
+        self.write(source, "secret.env", "KEY=1\n")
+        before = self.tree(source)
+        r = self.copied(source)
+        self.assertEqual(self.tree(source), before)
+        self.assertFalse(os.path.exists(ran))
+        c, short = r["copy"], r["ref"][:8]
+        self.assertEqual(c["path"], os.path.join(self.tmp, "home", "airlock", "project-" + short))
+        self.assertEqual(r["folder"], c["path"])
+        self.assertEqual(c["branch"], "airlock/" + short)
+        self.assertEqual(self.git(c["path"], "branch", "--show-current"), c["branch"])
+        self.assertEqual(self.git(c["path"], "remote"), "")
+        self.assertEqual(self.git(c["path"], "config", "--local", "user.name"), "Owner")
+        self.assertEqual(c["leftBehind"], 2)
+        self.assertEqual(self.read(os.path.join(c["path"], "readme.txt")), "as it was\n")
+        self.assertFalse(os.path.exists(os.path.join(c["path"], "secret.env")))
+        for d, _, files in os.walk(os.path.join(c["path"], ".git", "objects")):
+            for n in files:
+                self.assertEqual(os.stat(os.path.join(d, n)).st_nlink, 1)
+        mounts = " ".join(self.calls("run")[0])
+        self.assertIn("src=%s,dst=%s" % (c["path"], c["path"]), mounts)
+        self.assertNotIn("src=%s," % source, mounts)
+
+    def test_the_answer_says_where_and_how_to_bring_it_back(self):
+        source = self.project()
+        self.write(source, "loose.txt", "x")
+        text = self.cmd("run", "--folder", source, "--copy", stdin="x").stdout
+        self.assertIn("Left behind: 1 uncommitted file in the source is not in the copy", text)
+        self.assertIn("The work is in a copy: ", text)
+        self.assertIn("git -C %s merge airlock/" % source, text)
+
+    def test_the_work_comes_back_by_the_commands_given(self):
+        source = self.project()
+        r = self.copied(source, "WORK", FAKE_AGENT="1")
+        c = r["copy"]
+        self.said(r["ref"], '"result"')
+        stopped = self.cmd("stop", r["ref"]).stdout
+        watched = self.cmd("watch", r["ref"]).stdout
+        rows = self.lines(self.cmd("watch", r["ref"], "--json"))
+        ended = [x for x in rows if x["step"] == "ended"][0]
+        self.assertEqual(ended["copy"]["bringBack"], c["bringBack"])
+        for text in (stopped, watched):
+            self.assertIn(c["bringBack"][0], text)
+            self.assertIn("left uncommitted doesn't come with a fetch", text)
+        for command in c["bringBack"]:
+            subprocess.run(command, shell=True, check=True, capture_output=True, cwd=self.tmp)
+        self.assertEqual(self.read(os.path.join(source, "done.txt")), "committed\n")
+
+    def test_detached_head_a_worktree_and_another_place(self):
+        source = self.project()
+        self.commit(source)
+        self.git(source, "checkout", "-q", "--detach", "HEAD~1")
+        c = self.copied(source)["copy"]
+        self.assertEqual(self.git(c["path"], "rev-parse", "HEAD"), self.git(source, "rev-parse", "HEAD"))
+        self.assertFalse(os.path.exists(os.path.join(c["path"], "more.txt")))
+        tree = os.path.join(self.tmp, "work", "tree")
+        self.git(source, "worktree", "add", "-q", tree, "-b", "side")
+        self.cmd("limit", "3")
+        elsewhere = os.path.join(self.tmp, "work", "elsewhere")
+        c = self.copied(tree, "x", "--copies-dir", elsewhere)["copy"]
+        self.assertEqual(os.path.dirname(c["path"]), elsewhere)
+        self.assertTrue(os.path.isdir(os.path.join(c["path"], ".git")))
+        self.assertIn(c["path"], self.cmd("copies").stdout)
+
+    def test_refused_and_nothing_left_over(self):
+        source = self.project()
+        sub = os.path.join(source, "sub")
+        os.mkdir(sub)
+        empty = os.path.join(self.tmp, "work", "empty")
+        os.mkdir(empty)
+        self.git(empty, "init", "-q")
+        for folder, words, flags in (
+                (sub, "isn't the top folder", []),
+                (empty, "no commit yet", []),
+                (os.path.join(self.tmp, "home"), "your home folder", []),
+                (source, "is inside", ["--copies-dir", os.path.join(source, "copies")]),
+                (source, "a folder of keys or settings", ["--copies-dir", os.path.join(self.tmp, "home", ".hidden")])):
+            r = self.cmd("run", "--folder", folder, "--copy", *flags, stdin="x", code=1)
+            self.assertIn(words, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(source, "copies")))
+        self.cmd("run", "--folder", source, "--copies-dir", "/x", stdin="x", code=2)
+        self.assertEqual(self.cmd("copies").stdout, "No copies.\n")
+
+    def test_a_start_that_fails_or_is_over_the_limit_leaves_no_copy(self):
+        source = self.project()
+        self.cmd("run", "--folder", source, "--copy", "--read", "/nowhere", stdin="x", code=1)
+        self.assertEqual(self.cmd("copies").stdout, "No copies.\n")
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "home", "airlock")), [])
+        self.copied(source)
+        self.cmd("run", "--folder", source, "--copy", stdin="x", code=1)
+        self.assertEqual(len(os.listdir(os.path.join(self.tmp, "home", "airlock"))), 1)
+
+    def test_in_use_is_never_removed_and_unused_is(self):
+        source = self.project()
+        r = self.copied(source)
+        c = r["copy"]
+        self.assertIn("in use by " + r["ref"], self.cmd("copies").stdout)
+        self.assertIn("still uses it", self.cmd("copies", "remove", c["id"], "--force", code=1).stderr)
+        self.cmd("stop", r["ref"])
+        self.assertIn("nothing that wasn't fetched", self.cmd("copies").stdout)
+        self.assertIn("Removed", self.cmd("copies", "remove", c["id"]).stdout)
+        self.assertFalse(os.path.exists(c["path"]))
+        self.assertEqual(self.cmd("copies").stdout, "No copies.\n")
+        self.cmd("copies", "remove", c["id"], code=1)
+        self.cmd("copies", "remove", "../../x", code=1)
+
+    def test_commits_are_kept_until_fetched(self):
+        source, c = self.finished()
+        self.commit(c["path"])
+        self.kept(c, "weren't fetched", "--force", c["bringBack"][0])
+        subprocess.run(c["bringBack"][0], shell=True, check=True, capture_output=True)
+        self.cmd("copies", "remove", c["id"])
+
+    def test_commits_on_another_branch_and_a_stash_count(self):
+        source, c = self.finished()
+        self.git(c["path"], "switch", "-qc", "other")
+        self.commit(c["path"])
+        self.git(c["path"], "switch", "-q", c["branch"])
+        self.kept(c, "weren't fetched")
+        self.git(c["path"], "branch", "-qD", "other")
+        self.write(c["path"], "readme.txt", "stashed\n")
+        self.git(c["path"], "stash", "-q")
+        self.kept(c, "weren't fetched")
+
+    def test_changes_are_kept_hidden_ones_too_and_force_removes(self):
+        source, c = self.finished()
+        self.write(c["path"], "new.txt", "x")
+        self.kept(c, "1 uncommitted file")
+        os.unlink(os.path.join(c["path"], "new.txt"))
+        self.git(c["path"], "update-index", "--assume-unchanged", "readme.txt")
+        self.write(c["path"], "readme.txt", "hidden\n")
+        self.kept(c, "told not to look")
+        self.cmd("copies", "remove", c["id"], "--force")
+        self.assertFalse(os.path.exists(c["path"]))
+
+    def test_with_the_source_gone_commits_are_kept(self):
+        source, c = self.finished()
+        self.commit(c["path"])
+        shutil.rmtree(source)
+        self.kept(c, "weren't fetched")
+
+    def test_a_git_folder_swapped_by_the_session_runs_nothing(self):
+        source = self.project()
+        r = self.copied(source)
+        c, ran = r["copy"], os.path.join(self.tmp, "ran")
+        # What a session could do: move .git aside and put one of its own there, naming a program.
+        git_dir = os.path.join(c["path"], ".git")
+        shutil.copytree(git_dir, git_dir + ".new")
+        os.rename(git_dir, os.path.join(c["path"], "old-git"))
+        os.rename(git_dir + ".new", git_dir)
+        with open(os.path.join(git_dir, "config"), "a") as f:
+            f.write("[core]\n\tfsmonitor = touch %s\n[filter \"y\"]\n\tclean = touch %s; cat\n" % (ran, ran))
+        self.write(c["path"], ".gitattributes", "* filter=y\n")
+        self.cmd("stop", r["ref"])
+        # The patch is taken in a container with no network; the stand-in runs it here, so its mark is cleared.
+        with contextlib.suppress(OSError):
+            os.unlink(ran)
+        # The end check put the config back: git run on this machine afterwards runs nothing of the session's.
+        self.assertNotIn("fsmonitor", self.read(os.path.join(git_dir, "config")))
+        self.cmd("copies")
+        self.cmd("copies", "remove", c["id"], code=1)
+        self.assertFalse(os.path.exists(ran))
+
+    def test_where_the_end_check_could_not_finish_git_is_not_run(self):
+        source, c = self.finished()
+        record = self.run_dir(os.listdir(os.path.join(self.state, "runs"))[0], "run.json")
+        run = json.loads(self.read(record))
+        run["ended"]["found"] = ["COULD NOT set aside .git/config: don't use the folder before you've looked at it"]
+        with open(record, "w") as f:
+            json.dump(run, f)
+        self.kept(c, "the end check couldn't finish")
+        r = self.cmd("run", "--folder", c["path"], "--copy", stdin="x", code=1)
+        self.assertIn("git isn't run there", r.stderr)
 
 
 class Recorded(Case):

@@ -36,7 +36,8 @@ export function engine(on: On, o: EngineOptions = {}): Got {
   })
   on('process.hookEnv', () => ({ value: {} }))
   on('session.id', () => ({ value: o.sessionId?.() ?? 'session-1' }))
-  on('session.cwd', () => ({ value: '/tmp/project' }))
+  on('session.cwd', () => ({ value: '/tmp/project/sub' }))
+  on('session.root', () => ({ value: '/tmp/project' }))
   return got
 }
 

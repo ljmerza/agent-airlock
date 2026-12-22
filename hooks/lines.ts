@@ -52,6 +52,21 @@ const WAITING: Record<string, string> = {
   answer: 'it has a question that can’t be answered from here',
 }
 
+/** Where a session's copy is and how its work comes back, from the command's `copy`; none without one. */
+export function copyLines(copy: unknown): string[] {
+  if (!isObj(copy) || typeof copy.path !== 'string') return []
+  const n = copy.leftBehind
+  return [
+    `it works on a copy: ${copy.path} (branch ${str(copy.branch)}, a clone of ${str(copy.source)})`,
+    ...(typeof n === 'number' && n > 0 ? [`left behind, not in the copy: ${n} uncommitted in the source`] : []),
+    'to bring the work back once it has ended (fetch, look, then merge):',
+    ...strs(copy.bringBack),
+  ]
+}
+
+/** `copyLines` as a paragraph after other words. */
+export const copyWords = (copy: unknown): string => copyLines(copy).map((l) => `\n${l}`).join('')
+
 /** One line of `watch --json` output. */
 export function takeLine(raw: string): Taken {
   const text = raw.replace(/\r$/, '')
@@ -110,7 +125,8 @@ export function takeLine(raw: string): Taken {
       }
     }
     case 'ended': {
-      return { line: { kind, clock, text: str(o.why) || str(o.cause) }, role: 'ended' }
+      const more = copyLines(o.copy)
+      return { line: { kind, clock, text: str(o.why) || str(o.cause), ...(more.length > 0 ? { more } : {}) }, role: 'ended' }
     }
     case 'checks': {
       const found = strs(o.found)

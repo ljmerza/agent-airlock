@@ -30,7 +30,7 @@ stays running. Each call of its command does its work and exits.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read? }`: starts one. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
+| `airlock_start` | `{ folder, task, minutes?, read?, copy? }`: starts one, on a [copy](#copies) unless `copy` is false. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
 | `airlock_stop` | `{ id }`: ends it and removes its container | **asks** (but see always) |
@@ -43,7 +43,7 @@ own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fa
 The guide tells the model to use the tools, never the command's `run`, `tell` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
 the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell` or `stop`,
-or by `setup` or a new `limit` (both change what a start may do), lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+or by `setup`, a new `limit` or `copies remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
@@ -88,17 +88,20 @@ The option `tellSessions` in `/config`, or `/airlock context off|can|always` for
   needs your yes). Small things, and what needs the real folder, a sign-in or your local network, it does itself.
 
 **What always means.** Agents start by themselves, up to the limit, and each uses your plan. Start no longer asks, and
-nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
-Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks. "Give it a
-copy, never the real folder" is an instruction to Claude: **nothing enforces it**, and the command accepts any folder
-its rules allow, to write or (`--read`) to read, in a session that has the internet. Only you can turn it on, with
-the option or by typing `/airlock context always`. The mod doesn't watch your settings files: if Claude may edit them
-without asking, it could set the option.
+when every folder it names is the project folder or a [copy](#copies) Airlock made (any other, to change or to
+read, asks). Nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
+Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks.
+
+In this mode it always works on a copy, so it never has your real folder to change. **Reading is different:** the
+project folder can be given with `--read` without asking, and that is the real folder, with your uncommitted and
+ignored files (a `.env` among them), in a session that has the internet. Only you can turn always on, with the option
+or by typing `/airlock context always`. The mod doesn't watch your settings files: if Claude may edit them without
+asking, it could set the option.
 
 **The hook on sub-agents.** In always mode, a call to the Agent tool is sent back once with words to use
 `airlock_start` instead. It goes through when the agent type only reads (`Explore`, `Plan`, `claude-code-guide`), when
-an isolated session can't start now (not set up, Docker down, the limit reached, no commit in the session's folder to
-copy), when the same type and task come again, and when the hook itself fails. It is a nudge, not a wall. It can't
+an isolated session can't start now (not set up, Docker down, the limit reached, the project folder isn't the top of a
+git repository with a commit), when the same type and task come again, and when the hook itself fails. It is a nudge, not a wall. It can't
 catch:
 
 - Claude sending the same call a second time, which is all it takes;
@@ -106,11 +109,24 @@ catch:
   or Claude just doing the work itself;
 - what an agent type really does: the three are let through by name, so one of yours with such a name passes, and any
   other read-only type is sent back once;
-- work in another folder than the session's: only that one is looked at for a commit.
+- work in another folder than the project's: only that one is looked at.
 
 While `can` or `always`, the words go in a system-prompt section (under 80 words for `can`), followed by your own from
 `tellSessionsAlso` (at most 1000 characters). Nothing is said unless Docker answers, the image is built and a sign-in
 is stored (looked at when the session starts, and each minute). `/airlock context show` prints exactly what is said.
+
+## Copies
+
+`run --copy` (the tool's default, and always so in always mode) makes a clone of the last commit of the project's
+checked-out branch: its own objects, no remote, on a branch `airlock/<id>`, in `~/airlock/<name>-<id>` (move it with
+the option `copiesFolder`). Nothing is written to your project. **Uncommitted, untracked and ignored files stay
+behind**, and the answer says how many: they are where secrets tend to be, and carrying them would mean running your
+repository's git filters. `run`, `watch` and `stop` say where the copy is and how to bring the work back: `git fetch`
+from the copy, look, then merge.
+
+Copies stay until you remove them. `agent-airlock copies` lists them; `agent-airlock copies remove <id>` refuses one a
+session uses, and one with changes, or commits that are in no branch or tag of the source, unless you add `--force`.
+Ignored files don't count as changes and go with it. The model has no tool for this.
 
 ## The command
 
@@ -120,12 +136,13 @@ a session wrote, which needs `jq` and much care in a shell.
 
 ```
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--read <dir>]... [--minutes N] [--json] "<task>"
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
+agent-airlock copies | copies remove <id> [--force]
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your

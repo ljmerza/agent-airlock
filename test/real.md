@@ -2,8 +2,8 @@
 
 Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`.
 
-**Run on Linux on 2026-12-21:** the image build and steps 2 to 8, which behaved as written here. **Not yet run:** 1 (the
-token pasted at a prompt), 9, 10, 11 and 12, and anything on a Mac.
+**Run on Linux on 2026-12-21:** the image build and steps 2 to 8, which behaved as written here (step 3 gave 0). **Not yet run:** 1 (the
+token pasted at a prompt), 9 to 13, and anything on a Mac.
 
 1. **Setup.** `claude setup-token`, then `$IS setup` and paste the token.
    See: the token isn't echoed; "Built."; `$IS status` begins `Agent Airlock: on`. `ls -l ~/.local/state/agent-airlock/token` shows `-rw-------`.
@@ -59,3 +59,9 @@ token pasted at a prompt), 9, 10, 11 and 12, and anything on a Mac.
     start, are told and stopped with no dialog; a session started from a terminal still asks on stop; a deny rule for
     `mcp__agent-airlock__airlock_start` still refuses. After `/clear`, `/airlock context show` no longer has the
     "said yes beforehand" text unless the option is `always`.
+
+13. **A copy.** In a project with a commit and a file you haven't committed:
+    `$IS run --folder <project> --copy "Add a line to a file, commit it, then wait."`, then `$IS stop <id>`.
+    See: the answer names `~/airlock/<name>-<id>` and one file left behind; `git -C <project> status` is as before.
+    `$IS copies remove <id>` refuses; run the fetch command it printed, look, merge; then the remove goes through.
+    In Claude Code in always mode: a start on the project has no dialog, one on another folder has.

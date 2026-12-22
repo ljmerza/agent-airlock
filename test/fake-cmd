@@ -41,6 +41,9 @@ status)
     echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on); at a time: $MAX"
   fi
   ;;
+copies)
+  echo "[]"
+  ;;
 limit)
   echo "Isolated sessions at once: 1"
   ;;
@@ -57,11 +60,12 @@ guide)
   echo "1. Make a copy, on a new branch from the newest main. Give it the copy, never the real folder."
   ;;
 run)
-  folder="" json=0
+  folder="" json=0 copy=""
   while [ $# -gt 0 ]; do
     case "$1" in
     --folder) folder=$2; shift 2 ;;
-    --read | --minutes | --max) shift 2 ;;
+    --read | --minutes | --max | --copies-dir) shift 2 ;;
+    --copy) copy=1; shift ;;
     --json) json=1; shift ;;
     --) shift; break ;;
     *) break ;;
@@ -75,8 +79,15 @@ run)
   command-off) echo "fake-cmd: Starting isolated sessions from this command is off." >&2; exit 1 ;;
   busy) echo "fake-cmd: One isolated session at a time from this command: $ID still runs. Stop it first, or wait for its end." >&2; exit 1 ;;
   esac
+  extra=""
+  if [ -n "$copy" ]; then
+    made=/tmp/airlock/demo-11111111
+    back="git -C $folder fetch --no-tags $made airlock/11111111:airlock/11111111"
+    extra=",\"copy\":{\"id\":\"11111111\",\"path\":\"$made\",\"source\":\"$folder\",\"branch\":\"airlock/11111111\",\"leftBehind\":0,\"bringBack\":[\"$back\"]}"
+    folder=$made
+  fi
   if [ $json = 1 ]; then
-    echo "{\"ref\":\"$ID\",\"folder\":\"$folder\",\"reads\":[],\"network\":\"internet\",\"startedTime\":$T,\"endBy\":$((T + 1800000))}"
+    echo "{\"ref\":\"$ID\",\"folder\":\"$folder\",\"reads\":[],\"network\":\"internet\",\"startedTime\":$T,\"endBy\":$((T + 1800000))$extra}"
   else
     echo "Started $ID  $folder, internet only, stops at 12:30 at the latest"
   fi
@@ -131,7 +142,7 @@ stop)
   echo "Stopped. Its container is gone."
   ;;
 *)
-  echo "usage: fake-cmd <status | limit | guide | run | watch | tell | stop>" >&2
+  echo "usage: fake-cmd <status | limit | copies | guide | run | watch | tell | stop>" >&2
   exit 2
   ;;
 esac

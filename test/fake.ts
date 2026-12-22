@@ -28,6 +28,8 @@ export type Script = {
   hold?: Promise<void>
   /** Lines that are no JSON, printed right after `started` (a newer command's or a shell's words). */
   noise?: string[]
+  /** The session worked on a copy: its end says so. */
+  copyOf?: string
 }
 export type FakeOptions = {
   state?: FakeState
@@ -35,6 +37,8 @@ export type FakeOptions = {
   limit?: string
   /** Whether `git` finds a commit in the session's folder (it does when absent). */
   hasCommit?: boolean
+  /** The copies `copies --json` lists. */
+  copies?: string[]
   /** `git` can't be run at all. */
   isGitMissing?: boolean
   /** One per `watch` call, the last one repeating: a replay from the start each time, as the command does.
@@ -76,6 +80,17 @@ const fail = (exitCode: number, stderr: string) => ({ exitCode, stdout: '', stde
 /** The number after `--max`, where the call has one. */
 const max = (words: readonly string[]): string | undefined => (words.includes('--max') ? words[words.indexOf('--max') + 1] : undefined)
 
+/** The copy `run --copy` says it made of [source]. */
+export const COPY = '/home/me/airlock/project-11111111'
+export const copyOf = (source: string) => ({
+  id: '11111111',
+  path: COPY,
+  source,
+  branch: 'airlock/11111111',
+  leftBehind: 2,
+  bringBack: [`git -C ${source} fetch --no-tags ${COPY} airlock/11111111:airlock/11111111`],
+})
+
 /** What `watch <ID> --json` prints for one script, in the real command's order; [now] is the waiting line's time. */
 export function watchOutput(s: Script, now: number): string[] {
   const out: string[] = [
@@ -103,7 +118,7 @@ export function watchOutput(s: Script, now: number): string[] {
     const code = s.exit
     const cause = code === 11 ? 'time_limit' : code === 12 ? 'container_ended' : 'closed'
     const why = code === 11 ? 'stopped at its time limit' : code === 12 ? 'its container ended' : 'it was closed'
-    out.push(JSON.stringify({ step: 'ended', time: T + 6000, cause, why }))
+    out.push(JSON.stringify({ step: 'ended', time: T + 6000, cause, why, ...(s.copyOf ? { copy: copyOf(s.copyOf) } : {}) }))
     out.push(JSON.stringify({ step: 'checks', time: T + 6000, found: code === 10 ? ['look at .github/workflows/ci.yml (changed)'] : [], checks: [{}] }))
   }
   return out
@@ -117,7 +132,7 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
   on('process.run', async (_$, e) => {
     calls.push({ argv: e.argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
     if (e.argv[0] === 'git' && o.isGitMissing) return { deny: 'spawn git ENOENT' }
-    if (e.argv[0] === 'git') return { value: o.hasCommit === false ? fail(128, 'fatal: not a git repository\n') : ok('abc123\n') }
+    if (e.argv[0] === 'git') return { value: o.hasCommit === false ? fail(128, 'fatal: not a git repository\n') : ok('/tmp/project\nabc123\n') }
     if (e.argv[0] !== FAKE) return { deny: `spawn ${e.argv[0]} ENOENT` }
     const [, what, ...rest] = e.argv
     const state = o.state ?? 'on'
@@ -136,6 +151,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
               `Starting from this command: ${state === 'command-off' ? 'off' : 'on'}; at a time: ${max(rest) ?? o.limit ?? '1'}\n`,
           ),
         }
+      case 'copies':
+        return { value: ok(`${JSON.stringify((o.copies ?? []).map((path) => ({ path })))}\n`) }
       case 'limit':
         return { value: ok(`Isolated sessions at once: ${o.limit ?? '1'}\n`) }
       case 'guide':
@@ -149,7 +166,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
         if (state === 'off') return { value: fail(1, 'fake-cmd: Agent Airlock is off on this machine. Run fake-cmd setup.\n') }
         if (state === 'command-off') return { value: fail(1, 'fake-cmd: Starting from this command is off.\n') }
         if (state === 'busy') return { value: fail(1, `fake-cmd: One isolated session at a time from this command: ${ID} still runs. Stop it first, or wait for its end.\n`) }
-        return { value: ok(`${JSON.stringify({ ref: ID, folder, reads: [], network: 'internet', startedTime: T, endBy: T + 1800000 })}\n`) }
+        const copy = rest.includes('--copy') ? { copy: copyOf(folder) } : {}
+        return { value: ok(`${JSON.stringify({ ref: ID, folder: copy.copy?.path ?? folder, reads: [], network: 'internet', startedTime: T, endBy: T + 1800000, ...copy })}\n`) }
       }
       case 'tell':
         return rest[0] === ID ? { value: ok('Sent.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }

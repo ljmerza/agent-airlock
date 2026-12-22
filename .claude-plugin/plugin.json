@@ -17,6 +17,12 @@
       "options": ["not set", "1", "3", "5", "10", "unlimited"],
       "default": "not set"
     },
+    "copiesFolder": {
+      "type": "string",
+      "title": "Where copies are made",
+      "description": "An absolute path for the copies sessions work on. Empty: ~/airlock.",
+      "default": ""
+    },
     "tellSessions": {
       "type": "string",
       "title": "Use isolated sessions",

@@ -6,6 +6,7 @@ import type { On, ToolCheckResult } from 'claude-code'
 import { engine, run, said, tool, typed, yes } from './engine'
 import { FAKE, ID, OTHER, installFake, type FakeOptions } from './fake'
 
+const PROJECT = '/tmp/project'
 const mode = (tellSessions: string, more: Record<string, string> = {}) => ({ options: { command: FAKE, tellSessions, ...more } })
 const OFF = mode('off')
 const CAN = mode('can')
@@ -32,7 +33,7 @@ const check = async ($: Engine, name: string, input: Record<string, unknown> = {
   (await $.tool.check({ tool: tool(name), input, tool_use_id: 'toolu_check' })).decision
 /** What start, then tell and stop of [id], come to. */
 const acting = async ($: Engine, id = ID) => [
-  await check($, 'airlock_start', { folder: '/tmp/copy', task: 'x' }),
+  await check($, 'airlock_start', { folder: PROJECT, task: 'x' }),
   await check($, 'airlock_tell', { id, message: 'go on' }),
   await check($, 'airlock_stop', { id }),
 ]
@@ -61,7 +62,7 @@ for (const [name, options] of [['off', OFF], ['can', CAN]] as const) {
 
 test('always: start doesn’t ask; tell and stop don’t for what this session started', ALWAYS, async ($, on) => {
   await session($, on)
-  expect(await check($, 'airlock_start')).toBe('allow')
+  expect(await check($, 'airlock_start', { folder: PROJECT })).toBe('allow')
   expect(await check($, 'airlock_tell', { id: ID, message: 'x' })).toBe('ask')
   await begin($)
   expect(await acting($)).toEqual(['allow', 'allow', 'allow'])
@@ -119,7 +120,7 @@ test('/airlock context always typed by the person says first what it means, then
   await session($, on)
   const text = await slash($, 'context always')
   expect(text.split('\n')[0]).toBe('Always: Claude starts isolated sessions by itself, without asking you, up to 1 at once, and each one uses your plan.')
-  expect(await check($, 'airlock_start')).toBe('allow')
+  expect(await check($, 'airlock_start', { folder: PROJECT })).toBe('allow')
   expect(await prompt($)).toContain('without asking each time')
   expect(await agent($, 'refactor it')).toContain(SENT_BACK)
 })
@@ -159,7 +160,7 @@ test('always: what is told says the yes was given, the number, a copy, and what 
     'said yes beforehand',
     'work you would hand to a sub-agent, or that can run by itself',
     'without asking each time, up to 3 at once',
-    'a git copy, never the real folder',
+    'it works on a copy made for it, never the real folder',
     'Watch it, check its work and bring it back',
     'Do small things, and what needs the real folder, a sign-in or the local network, yourself',
   ]) {
