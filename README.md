@@ -63,11 +63,17 @@ steps. After a reload of the mod, it carries on from where it was. A toast and a
 followed session waits for you or has ended. They use fixed words, never the agent's. Watching another id doesn't take the pane over until that id's
 `watch` says it started; then the old `watch` is ended.
 
-**`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`.
+**`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`,
+`context on|off|show` (above).
 `stop` runs only when the person types it (or sends it through Remote Control); the model's way is `airlock_stop`.
 
-**A system-prompt section** of under 80 words that names the tools and the yes-first rule. It is added only when
-the command's `status` says, at session start, that Agent Airlock is on (image built, token stored, Docker answering).
+**Telling sessions about it** (off at first). With the option `tellSessions` on, every session that has the mod loaded
+gets a system-prompt section of under 80 words: it can run a separate agent shut in its own container with the airlock
+tools, what that is good for, that the owner must ask or agree first, and to read `airlock_guide` before the first one.
+`tellSessionsAlso` adds your own words after it (at most 1000 characters). Nothing is said unless Docker answers, the
+image is built and a sign-in is stored (looked at when the session starts, and each minute while telling). Set both in
+`/config`. `/airlock context on|off` changes it for this session from the next prompt, and `/airlock context show`
+prints exactly what is being said. Off, the prompt has nothing of it and the tools are still there.
 
 What `watch` prints is the isolated session's own words. The mod labels it so everywhere it hands it to the model.
 
@@ -87,7 +93,7 @@ Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airloc
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
 `~/.claude`, your Claude credentials or your settings. Nothing removes old session folders: delete `runs/<id>` yourself.
 
-One option of the mod, `command`: empty uses the mod's own command; otherwise another program with the same words.
+The mod's option `command`: empty uses the mod's own command; otherwise another program with the same words.
 
 ## What a session gets
 

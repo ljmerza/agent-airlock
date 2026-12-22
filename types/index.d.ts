@@ -75,6 +75,9 @@ export type IsoKeys = {
   from: number
 }
 
+/** What `/airlock context` set for this session: true or false, or null while the `tellSessions` option decides. */
+export type IsoContext = { tell: boolean | null }
+
 /** The sessions taken (a few at most) and the one the pane shows. */
 export type IsoState = {
   /** The one followed now; another id becomes it only once its `watch` prints `started`. */
@@ -86,6 +89,7 @@ declare module 'claude-code' {
   interface PluginState {
     'agent-airlock': {
       sessions: Shaped<IsoState>
+      context: Shaped<IsoContext>
     }
   }
 }

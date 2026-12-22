@@ -42,4 +42,9 @@ Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`. None of th
 9. **In Claude Code.** `claude --plugin-dir <mod folder>`, ask for an isolated session on a copy.
    See: a permission dialog for start (and later for tell and stop) even in a mode that skips others; the pane shows steps and minutes left.
 
-10. **Optional.** `claude setup-token | $IS setup`: I don't know whether `setup-token` works with its output piped. And on a Mac, steps 1, 2, 4 and 5.
+10. **Telling sessions.** In a new session ask "what do you know about Agent Airlock?", then turn `tellSessions` on
+    in `/config`, add some words in `tellSessionsAlso`, and ask again in a new session.
+    See: before, only what the tools say; after, `/airlock context show` prints the section with your words last.
+    `/airlock context off` then `show`: "Nothing is said". With Docker stopped and context on, `show` says it isn't ready.
+
+11. **Optional.** `claude setup-token | $IS setup`: I don't know whether `setup-token` works with its output piped. And on a Mac, steps 1, 2, 4 and 5.
