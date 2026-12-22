@@ -16,6 +16,10 @@ ID=11111111-2222-3333-4444-555555555555
 FOLDER=/tmp/isolated/demo-1
 T=1766000000000
 STATE=${FAKE_ISO_STATE:-on}
+# `--max N` (the mod's maxSessions) wins over the stand-in's own limit of 1.
+MAX=1
+prev=""
+for w in "$@"; do [ "$prev" = --max ] && MAX=$w; prev=$w; done
 
 log() { [ -n "${FAKE_ISO_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_ISO_LOG"; return 0; }
 
@@ -27,15 +31,18 @@ case "$what" in
 status)
   if [ "$STATE" = off ]; then
     echo "Agent Airlock: off; image built; token stored; running 0"
-    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
+    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on); at a time: $MAX"
   elif [ "$STATE" = busy ]; then
     echo "Agent Airlock: on; image built; token stored; running 1"
-    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
+    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on); at a time: $MAX"
     echo "  $ID  $FOLDER, internet only, stops at 12:30 at the latest"
   else
     echo "Agent Airlock: on; image built; token stored; running 0"
-    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
+    echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on); at a time: $MAX"
   fi
+  ;;
+limit)
+  echo "Isolated sessions at once: 1"
   ;;
 guide)
   case "$STATE" in
@@ -54,7 +61,7 @@ run)
   while [ $# -gt 0 ]; do
     case "$1" in
     --folder) folder=$2; shift 2 ;;
-    --read | --minutes) shift 2 ;;
+    --read | --minutes | --max) shift 2 ;;
     --json) json=1; shift ;;
     --) shift; break ;;
     *) break ;;
@@ -124,7 +131,7 @@ stop)
   echo "Stopped. Its container is gone."
   ;;
 *)
-  echo "usage: fake-cmd <status | guide | run | watch | tell | stop>" >&2
+  echo "usage: fake-cmd <status | limit | guide | run | watch | tell | stop>" >&2
   exit 2
   ;;
 esac

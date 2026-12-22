@@ -10,11 +10,19 @@
       "description": "Empty uses the mod's own bin/agent-airlock. Otherwise another command with the same words: a name on the PATH or an absolute path.",
       "default": ""
     },
+    "maxSessions": {
+      "type": "string",
+      "title": "Isolated sessions at once",
+      "description": "How many may run at once, for sessions the mod starts. It wins over `agent-airlock limit`; \"not set\": that limit holds (1 at first). Lowering it stops nothing.",
+      "options": ["not set", "1", "3", "5", "10", "unlimited"],
+      "default": "not set"
+    },
     "tellSessions": {
-      "type": "boolean",
-      "title": "Tell sessions about Agent Airlock",
-      "description": "On: every session with the mod is told, shortly, that it can run a separate agent in its own container, while Docker answers, the image is built and a sign-in is stored.",
-      "default": false
+      "type": "string",
+      "title": "Use isolated sessions",
+      "description": "off: sessions are told nothing. can: told they can start one when you ask or agree. always: you say yes beforehand, so Claude starts them without asking, up to the limit, and each uses your plan.",
+      "options": ["off", "can", "always"],
+      "default": "off"
     },
     "tellSessionsAlso": {
       "type": "string",

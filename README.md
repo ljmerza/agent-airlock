@@ -30,13 +30,13 @@ stays running. Each call of its command does its work and exits.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read? }`: starts one. The task goes on stdin, so it stays out of the process list | **always asks** |
+| `airlock_start` | `{ folder, task, minutes?, read? }`: starts one. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
-| `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **always asks** |
-| `airlock_stop` | `{ id }`: ends it and removes its container | **always asks** |
+| `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
+| `airlock_stop` | `{ id }`: ends it and removes its container | **asks** (but see always) |
 
-Start, tell and stop are marked destructive. A `tool.check` hook turns any allow (a rule or a mode) into an ask, so the
-person says yes each time. A deny still stands. Where nobody can be asked, Claude Code itself turns that ask into a
+Start, tell and stop are marked destructive. Unless you turned [always](#using-isolated-sessions-off-can-always) on, a
+`tool.check` hook turns any allow (a rule or a mode) into an ask, so the person says yes each time. A deny still stands. Where nobody can be asked, Claude Code itself turns that ask into a
 deny. A call that is only asked about (a plugin's query) or would go straight out without a prompt (a settings hook's
 own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fails, it denies.
 
@@ -64,18 +64,53 @@ followed session waits for you or has ended. They use fixed words, never the age
 `watch` says it started; then the old `watch` is ended.
 
 **`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`,
-`context on|off|show` (above).
-`stop` runs only when the person types it (or sends it through Remote Control); the model's way is `airlock_stop`.
-
-**Telling sessions about it** (off at first). With the option `tellSessions` on, every session that has the mod loaded
-gets a system-prompt section of under 80 words: it can run a separate agent shut in its own container with the airlock
-tools, what that is good for, that the owner must ask or agree first, and to read `airlock_guide` before the first one.
-`tellSessionsAlso` adds your own words after it (at most 1000 characters). Nothing is said unless Docker answers, the
-image is built and a sign-in is stored (looked at when the session starts, and each minute while telling). Set both in
-`/config`. `/airlock context on|off` changes it for this session from the next prompt, and `/airlock context show`
-prints exactly what is being said. Off, the prompt has nothing of it and the tools are still there.
+`limit [n]`, `context off|can|always|show` (below).
+`stop`, `limit <n>` and `context always` run only when the person types them (or sends them through Remote Control);
+the model's way to stop one is `airlock_stop`.
 
 What `watch` prints is the isolated session's own words. The mod labels it so everywhere it hands it to the model.
+
+## How many at once
+
+Set the option `maxSessions` in `/config`, or type `/airlock limit 3`: 1, 3, 5, 10 or unlimited. **Which wins:** for
+sessions the mod starts, `maxSessions` wins over `agent-airlock limit`; while it is "not set" (the default), the
+command's limit holds (1 at first). A start from a terminal always goes by `agent-airlock limit`. Either number is
+compared with everything running on this machine, whoever started it. Lowering it stops nothing that runs.
+
+## Using isolated sessions: off, can, always
+
+The option `tellSessions` in `/config`, or `/airlock context off|can|always` for this session only:
+
+- **off** (the default): sessions are told nothing. The tools are still there, and start, tell and stop ask.
+- **can**: Claude is told it may use an isolated session when you ask or agree. Start, tell and stop ask.
+- **always**: you say yes beforehand. Claude is told to use isolated sessions, without asking each time, for work it
+  would hand to a sub-agent or that can run by itself, to check it and to bring it back (a push or pull request still
+  needs your yes). Small things, and what needs the real folder, a sign-in or your local network, it does itself.
+
+**What always means.** Agents start by themselves, up to the limit, and each uses your plan. Start no longer asks, and
+nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
+Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks. "Give it a
+copy, never the real folder" is an instruction to Claude: **nothing enforces it**, and the command accepts any folder
+its rules allow, to write or (`--read`) to read, in a session that has the internet. Only you can turn it on, with
+the option or by typing `/airlock context always`. The mod doesn't watch your settings files: if Claude may edit them
+without asking, it could set the option.
+
+**The hook on sub-agents.** In always mode, a call to the Agent tool is sent back once with words to use
+`airlock_start` instead. It goes through when the agent type only reads (`Explore`, `Plan`, `claude-code-guide`), when
+an isolated session can't start now (not set up, Docker down, the limit reached, no commit in the session's folder to
+copy), when the same type and task come again, and when the hook itself fails. It is a nudge, not a wall. It can't
+catch:
+
+- Claude sending the same call a second time, which is all it takes;
+- work started another way: the Workflow tool, a skill or command that forks, a message to an agent already running,
+  or Claude just doing the work itself;
+- what an agent type really does: the three are let through by name, so one of yours with such a name passes, and any
+  other read-only type is sent back once;
+- work in another folder than the session's: only that one is looked at for a commit.
+
+While `can` or `always`, the words go in a system-prompt section (under 80 words for `can`), followed by your own from
+`tellSessionsAlso` (at most 1000 characters). Nothing is said unless Docker answers, the image is built and a sign-in
+is stored (looked at when the session starts, and each minute). `/airlock context show` prints exactly what is said.
 
 ## The command
 
@@ -88,6 +123,9 @@ agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
 agent-airlock run --folder <dir> [--read <dir>]... [--minutes N] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
 ```
+
+`run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
+by the `command` option has to take it too, once `maxSessions` is set.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your

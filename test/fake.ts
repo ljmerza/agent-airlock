@@ -31,6 +31,12 @@ export type Script = {
 }
 export type FakeOptions = {
   state?: FakeState
+  /** What the command's own `limit` holds (1 when absent). */
+  limit?: string
+  /** Whether `git` finds a commit in the session's folder (it does when absent). */
+  hasCommit?: boolean
+  /** `git` can't be run at all. */
+  isGitMissing?: boolean
   /** One per `watch` call, the last one repeating: a replay from the start each time, as the command does.
    *  Default: the default steps, then a clean end (exit 0). */
   watches?: Script[]
@@ -66,6 +72,9 @@ export const MENU: Waiting = {
 
 const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false })
 const fail = (exitCode: number, stderr: string) => ({ exitCode, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false })
+
+/** The number after `--max`, where the call has one. */
+const max = (words: readonly string[]): string | undefined => (words.includes('--max') ? words[words.indexOf('--max') + 1] : undefined)
 
 /** What `watch <ID> --json` prints for one script, in the real command's order; [now] is the waiting line's time. */
 export function watchOutput(s: Script, now: number): string[] {
@@ -107,6 +116,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
 
   on('process.run', async (_$, e) => {
     calls.push({ argv: e.argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
+    if (e.argv[0] === 'git' && o.isGitMissing) return { deny: 'spawn git ENOENT' }
+    if (e.argv[0] === 'git') return { value: o.hasCommit === false ? fail(128, 'fatal: not a git repository\n') : ok('abc123\n') }
     if (e.argv[0] !== FAKE) return { deny: `spawn ${e.argv[0]} ENOENT` }
     const [, what, ...rest] = e.argv
     const state = o.state ?? 'on'
@@ -122,9 +133,11 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
         return {
           value: ok(
             `Agent Airlock: ${state === 'off' ? 'off' : 'on'}; image built; token stored; running ${state === 'busy' ? 1 : 0}\n` +
-              `Starting from this command: ${state === 'command-off' ? 'off' : 'on'}\n`,
+              `Starting from this command: ${state === 'command-off' ? 'off' : 'on'}; at a time: ${max(rest) ?? o.limit ?? '1'}\n`,
           ),
         }
+      case 'limit':
+        return { value: ok(`Isolated sessions at once: ${o.limit ?? '1'}\n`) }
       case 'guide':
         return {
           value: ok(

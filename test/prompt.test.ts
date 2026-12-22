@@ -5,8 +5,8 @@ import type { On } from 'claude-code'
 import { engine, OPTIONS, typed } from './engine'
 import { FAKE, installFake, type FakeState } from './fake'
 
-const TELL = { options: { command: FAKE, tellSessions: true } }
-const also = (words: string) => ({ options: { command: FAKE, tellSessions: true, tellSessionsAlso: words } })
+const TELL = { options: { command: FAKE, tellSessions: 'can' } }
+const also = (words: string) => ({ options: { command: FAKE, tellSessions: 'can', tellSessionsAlso: words } })
 
 /** Composes the prompt now, with the engine's own one section beneath. */
 async function compose($: Engine) {
@@ -35,7 +35,7 @@ test('off at first: nothing of it in the prompt, and the tools are still there',
   expect(await context($, 'show')).toContain('Nothing is said: it is off')
 })
 
-test('tellSessions on: a short section says what it can do, the yes-first rule and to read the guide', TELL, async ($, on) => {
+test('tellSessions can: a short section says what it can do, the yes-first rule and to read the guide', TELL, async ($, on) => {
   const { list } = await sections($, on, 'on')
   expect(ids(list)).toEqual(['intro', 'agent-airlock:tools'])
   const own = list[1]!
@@ -69,7 +69,7 @@ test('while starting from the command is off, nothing is said', TELL, async ($, 
   expect(ids((await sections($, on, 'command-off')).list)).toEqual(['intro'])
 })
 
-test('with the command missing, nothing is said and nothing fails', { options: { command: '/no/such/cmd', tellSessions: true } }, async ($, on) => {
+test('with the command missing, nothing is said and nothing fails', { options: { command: '/no/such/cmd', tellSessions: 'can' } }, async ($, on) => {
   expect(ids((await sections($, on, 'on')).list)).toEqual(['intro'])
   expect(await context($, 'show')).toContain('could not be run')
 })
@@ -109,8 +109,8 @@ test('/airlock context off takes it out at once, tools and all else staying', TE
 
 test('/airlock context with another word says how', OPTIONS, async ($, on) => {
   await sections($, on, 'on')
-  expect(await context($, 'maybe')).toBe('Usage: /airlock context on | off | show')
-  expect(await context($, '')).toBe('Usage: /airlock context on | off | show')
+  expect(await context($, 'maybe')).toBe('Usage: /airlock context off | can | always | show')
+  expect(await context($, '')).toBe('Usage: /airlock context off | can | always | show')
 })
 
 test('while telling, the timer looks again each minute whether it is ready', TELL, async ($, on) => {

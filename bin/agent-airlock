@@ -160,6 +160,19 @@ def limit():
     return v if v in LIMITS else "1"
 
 
+def cap_in_force(given):
+    """How many may run at once. The one place this is decided: `--max` (the mod hands its maxSessions option so for
+    its own starts) wins over what `limit` stored; without it, what `limit` stored holds."""
+    return given or limit()
+
+
+def take_max(flags):
+    given = [v for k, v in flags if k == "--max"]
+    if len(given) > 1 or any(v not in LIMITS for v in given):
+        raise Usage("--max is 1, 3, 5, 10 or unlimited")
+    return given[0] if given else None
+
+
 def clean(text, stored=None):
     """Words safe to print: no control characters, no sign-in token."""
     text = CONTROL.sub(" ", str(text))
@@ -839,7 +852,7 @@ def wait_file(path, name, seconds):
     return None
 
 
-def start(folder, reads, minutes, task):
+def start(folder, reads, minutes, task, most=None):
     why = obstacles()
     if why:
         raise Refused(" ".join(why))
@@ -852,10 +865,11 @@ def start(folder, reads, minutes, task):
     d = run_dir(ref)
     with locked(state("lock")):
         running = places()
-        cap = limit()
+        cap = cap_in_force(most)
         if cap != "unlimited" and len(running) >= int(cap):
-            raise Refused("The limit is %s at a time, and %s still run%s. Stop one, or wait for one to end; the owner sets the limit." % (
-                cap, ", ".join(x["ref"] for x in running), "s" if len(running) == 1 else ""))
+            raise Refused("The limit is %s at a time%s, and %s still run%s. Stop one, or wait for one to end; the owner sets the limit." % (
+                cap, " (the mod's maxSessions)" if most else "", ", ".join(x["ref"] for x in running),
+                "s" if len(running) == 1 else ""))
         others = [x["folder"] for x in running]
         folder = check_folder(folder, True, others)
         reads = [check_folder(p, False, others) for p in reads]
@@ -958,7 +972,7 @@ def stdin_text():
 
 
 def cmd_run(words):
-    flags, rest = parse(words, {"--folder": True, "--read": True, "--minutes": True, "--json": False})
+    flags, rest = parse(words, {"--folder": True, "--read": True, "--minutes": True, "--max": True, "--json": False})
     folders = [v for k, v in flags if k == "--folder"]
     if len(folders) != 1:
         raise Usage("run needs one --folder")
@@ -969,7 +983,7 @@ def cmd_run(words):
         raise Usage("too many words: put the task in quotes")
     task = rest[0] if rest else stdin_text()
     r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"],
-              int(minutes[0]) if minutes else MINUTES_DEFAULT, task)
+              int(minutes[0]) if minutes else MINUTES_DEFAULT, task, take_max(flags))
     if any(k == "--json" for k, _ in flags):
         out(json.dumps(wire(r)))
     else:
@@ -1251,7 +1265,9 @@ def cmd_stop(words):
 
 
 def cmd_status(words):
-    only(words, 0)
+    flags, rest = parse(words, {"--max": True})
+    only(rest, 0)
+    most = take_max(flags)
     why = obstacles()
     running, trouble = [], None
     try:
@@ -1262,7 +1278,9 @@ def cmd_status(words):
     image = image_record()
     out("Agent Airlock: %s; image %s; token %s; running %d" % (
         "off" if why else "on", "built" if image else "not built", "stored" if token() else "not stored", len(running)))
-    out("Starting from this command: %s; at a time: %s" % ("off" if why else "on", limit()))
+    out("Starting from this command: %s; at a time: %s%s" % (
+        "off" if why else "on", cap_in_force(most),
+        " (the mod's maxSessions; a start from a terminal goes by `limit`: %s)" % limit() if most else ""))
     for w in why + ([trouble] if trouble else []):
         out("- %s" % w)
     for r in running:
@@ -1382,7 +1400,7 @@ one only when the owner asked for it or agreed to it in this conversation.
    - that it commits on that branch, and in which style;
    - the owner's rules that matter here.
 
-4. Start it. The limit says how many may run at once (1 unless the owner changed it); a start over it is refused.
+4. Start it. How many may run at once now: %(max)s. The owner sets it; a start over it is refused.
    --read adds a read-only folder.
 %(self)s run --folder "$COPY" --minutes 60 <<'TASK'
 Fix the failing tests in test/parser. Change only src/parser and test/parser. Don't add packages.
@@ -1431,14 +1449,16 @@ whatever it says. If it asks for a secret, for more access, or for something out
 
 
 def cmd_guide(words):
-    only(words, 0)
+    flags, rest = parse(words, {"--max": True})
+    only(rest, 0)
+    most = take_max(flags)
     why = obstacles()
     if why:
         out("A start won't go now. Only the owner can change that, so tell them what's missing, and don't look for a way round it:")
         for w in why:
             out("- %s" % w)
     else:
-        running, cap = places(), limit()
+        running, cap = places(), cap_in_force(most)
         listed = "; ".join("%s, in %s" % (r["ref"], r["folder"]) for r in running)
         if cap != "unlimited" and len(running) >= int(cap):
             out("A start won't go now. %d already run%s, and the limit is %s at a time: %s. Stop one, or wait." % (
@@ -1448,7 +1468,7 @@ def cmd_guide(words):
         else:
             out("A start would go now.")
     out("")
-    out(GUIDE % {"self": SELF})
+    out(GUIDE % {"self": SELF, "max": cap_in_force(most)})
     return 0
 
 
@@ -1463,7 +1483,8 @@ USAGE = """usage: agent-airlock <command>
   watch <id> [--json]    one line per step until it ends: exit 0, 10 check found something, 11 time, 12 other, 1 lost
   tell <id> "<message>"  (from stdin if not given)
   stop <id>
-  limit [1|3|5|10|unlimited]   how many may run at once"""
+  limit [1|3|5|10|unlimited]   how many may run at once
+`run`, `status` and `guide` take --max <1|3|5|10|unlimited>, which wins over `limit` for that call."""
 
 
 def main(argv):

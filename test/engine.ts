@@ -3,7 +3,7 @@ import type { On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 export type Got = { tools: string[]; commands: string[]; panes: string[]; toasts: string[]; notes: string[]; invalidates: number }
-export type EngineOptions = { open?: 'placed' | 'unplaced' | 'refused' }
+export type EngineOptions = { open?: 'placed' | 'unplaced' | 'refused'; sessionId?: () => string }
 
 export function engine(on: On, o: EngineOptions = {}): Got {
   const got: Got = { tools: [], commands: [], panes: [], toasts: [], notes: [], invalidates: 0 }
@@ -35,6 +35,8 @@ export function engine(on: On, o: EngineOptions = {}): Got {
     return { value: undefined }
   })
   on('process.hookEnv', () => ({ value: {} }))
+  on('session.id', () => ({ value: o.sessionId?.() ?? 'session-1' }))
+  on('session.cwd', () => ({ value: '/tmp/project' }))
   return got
 }
 

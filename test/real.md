@@ -1,6 +1,9 @@
 # Checks by hand, with real Docker
 
-Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`. None of this has been run yet.
+Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`.
+
+**Run on Linux on 2026-12-21:** the image build and steps 2 to 8, which behaved as written here. **Not yet run:** 1 (the
+token pasted at a prompt), 9, 10, 11 and 12, and anything on a Mac.
 
 1. **Setup.** `claude setup-token`, then `$IS setup` and paste the token.
    See: the token isn't echoed; "Built."; `$IS status` begins `Agent Airlock: on`. `ls -l ~/.local/state/agent-airlock/token` shows `-rw-------`.
@@ -42,9 +45,17 @@ Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`. None of th
 9. **In Claude Code.** `claude --plugin-dir <mod folder>`, ask for an isolated session on a copy.
    See: a permission dialog for start (and later for tell and stop) even in a mode that skips others; the pane shows steps and minutes left.
 
-10. **Telling sessions.** In a new session ask "what do you know about Agent Airlock?", then turn `tellSessions` on
-    in `/config`, add some words in `tellSessionsAlso`, and ask again in a new session.
+10. **Telling sessions.** In a new session ask "what do you know about Agent Airlock?", then set `tellSessions` to
+    `can` in `/config`, add some words in `tellSessionsAlso`, and ask again in a new session.
     See: before, only what the tools say; after, `/airlock context show` prints the section with your words last.
-    `/airlock context off` then `show`: "Nothing is said". With Docker stopped and context on, `show` says it isn't ready.
+    `/airlock context off` then `show`: "Nothing is said". With Docker stopped and context `can`, `show` says it isn't ready.
 
 11. **Optional.** `claude setup-token | $IS setup`: I don't know whether `setup-token` works with its output piped. And on a Mac, steps 1, 2, 4 and 5.
+
+12. **The number and always mode, in Claude Code.** In `/config`, see that `maxSessions` offers "not set", 1, 3, 5, 10
+    and unlimited. Type `/airlock limit 3`. See: `/config` shows 3, `/airlock status` says `at a time: 3`, the pane
+    says "At most 3 at once." Then type `/airlock context always` in a copy of a project and ask for two pieces of
+    work that would go to sub-agents. See: the line about your plan first; an Agent call sent back; isolated sessions
+    start, are told and stopped with no dialog; a session started from a terminal still asks on stop; a deny rule for
+    `mcp__agent-airlock__airlock_start` still refuses. After `/clear`, `/airlock context show` no longer has the
+    "said yes beforehand" text unless the option is `always`.

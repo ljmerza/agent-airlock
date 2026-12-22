@@ -75,8 +75,17 @@ export type IsoKeys = {
   from: number
 }
 
-/** What `/airlock context` set for this session: true or false, or null while the `tellSessions` option decides. */
-export type IsoContext = { tell: boolean | null }
+/** What sessions are told and may do: nothing, start one when the owner agrees, or start them without asking. */
+export type IsoMode = 'off' | 'can' | 'always'
+
+/**
+ * What `/airlock context` set, or null while the `tellSessions` option decides; `session` is the session id it was
+ * typed in, outside which an "always" doesn't hold.
+ */
+export type IsoContext = { mode: IsoMode | null; session: string }
+
+/** The ids one Claude session started (the last 500). */
+export type IsoMine = { session: string; ids: string[] }
 
 /** The sessions taken (a few at most) and the one the pane shows. */
 export type IsoState = {
@@ -90,6 +99,7 @@ declare module 'claude-code' {
     'agent-airlock': {
       sessions: Shaped<IsoState>
       context: Shaped<IsoContext>
+      mine: Shaped<IsoMine>
     }
   }
 }

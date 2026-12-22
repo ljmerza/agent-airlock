@@ -307,6 +307,39 @@ class TwoAtOnce(Case):
         self.assertIn("running 1", self.cmd("status").stdout)
 
 
+class MaxFlag(Case):
+    """`--max`, which the mod hands the command for its maxSessions option."""
+
+    def test_max_wins_over_limit_and_is_what_is_said(self):
+        self.setup_done()
+        one, two = self.copy("one"), self.copy("two")
+        self.start(one)
+        self.assertIn("at a time: 1\n", self.cmd("status").stdout)
+        self.assertIn("at a time: 3 (the mod's maxSessions; a start from a terminal goes by `limit`: 1)",
+                      self.cmd("status", "--max", "3").stdout)
+        guide = self.cmd("guide", "--max", "3").stdout
+        self.assertTrue(guide.startswith("A start would go now."))
+        self.assertIn("How many may run at once now: 3.", guide)
+        self.assertIn("How many may run at once now: 1.", self.cmd("guide").stdout)
+        self.start(two, "x", "--max", "3")
+        # Lower than what `limit` stored: --max still wins, in the refusal too.
+        self.cmd("limit", "unlimited")
+        third = self.copy("three")
+        r = self.cmd("run", "--folder", third, "--max", "1", stdin="x", code=1)
+        self.assertIn("The limit is 1 at a time (the mod's maxSessions), and", r.stderr)
+        self.assertIn("the limit is 1 at a time", self.cmd("guide", "--max", "1").stdout)
+        # Lowering it stopped nothing.
+        self.assertIn("running 2", self.cmd("status", "--max", "1").stdout)
+        self.cmd("limit", "1")
+        self.assertIn("running 2", self.cmd("status").stdout)
+        self.assertIn("The limit is 1 at a time, and", self.cmd("run", "--folder", third, stdin="x", code=1).stderr)
+
+    def test_words_for_max(self):
+        for words in (["status", "--max", "2"], ["guide", "--max"], ["run", "--folder", "/x", "--max", "0", "t"],
+                      ["status", "--max", "1", "--max", "3"]):
+            self.cmd(*words, code=2)
+
+
 class Recorded(Case):
     """`watch` over a stream a test writes, with no process behind the container."""
 
