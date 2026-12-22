@@ -1,13 +1,13 @@
 {
-  "name": "isolated-sessions",
+  "name": "agent-airlock",
   "version": "0.1.0",
   "description": "Run a separate Claude Code in a Docker container on one folder: start it, follow it, message it, stop it.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "command": {
       "type": "string",
-      "title": "Isolated-session command",
-      "description": "Empty uses the mod's own bin/isolated-sessions. Otherwise another command with the same `isolated` words: a name on the PATH or an absolute path.",
+      "title": "Agent Airlock command",
+      "description": "Empty uses the mod's own bin/agent-airlock. Otherwise another command with the same words: a name on the PATH or an absolute path.",
       "default": ""
     }
   }

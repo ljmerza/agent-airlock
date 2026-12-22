@@ -1,7 +1,7 @@
 // The tests' stand-in for the command: `claude plugin test` runs no processes, so these hooks answer the
 // plugin's `$.process.run` and `$.process.spawn` beneath it the way test/fake-cmd does (same words, shapes and exit
 // codes). `watch --json` lines come out in the real command's order: each step as it comes, a `report` held until
-// the next step, and while it waits, the `waiting` line first and then the held report (isolated-command.ts, watch).
+// the next step, and while it waits, the `waiting` line first and then the held report (as `watch` does).
 // Only argv[0] equal to FAKE is answered; any other program "cannot start", as a missing one can't.
 import type { On } from 'claude-code'
 
@@ -108,7 +108,7 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
   on('process.run', async (_$, e) => {
     calls.push({ argv: e.argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
     if (e.argv[0] !== FAKE) return { deny: `spawn ${e.argv[0]} ENOENT` }
-    const [, sub, what, ...rest] = e.argv
+    const [, what, ...rest] = e.argv
     const state = o.state ?? 'on'
     if (o.hang?.includes(what ?? '')) return { deny: `the command timed out after ${e.init?.timeoutMs} ms` }
     if (o.abort?.includes(what ?? '')) return { deny: 'The operation was aborted.' }
@@ -116,33 +116,32 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
       await o.clock?.sleep(e.init?.timeoutMs ?? 30_000)
       return { deny: 'killed' }
     }
-    if (sub !== 'isolated') return { value: fail(2, 'usage') }
     if (state === 'down') return { value: fail(1, 'fake-cmd: Docker isn\u2019t answering.\n') }
     switch (what) {
       case 'status':
         return {
           value: ok(
-            `Isolated sessions: ${state === 'off' ? 'off' : 'on'}; image built; token stored; running ${state === 'busy' ? 1 : 0}\n` +
+            `Agent Airlock: ${state === 'off' ? 'off' : 'on'}; image built; token stored; running ${state === 'busy' ? 1 : 0}\n` +
               `Starting from this command: ${state === 'command-off' ? 'off' : 'on'}\n`,
           ),
         }
       case 'guide':
         return {
           value: ok(
-            `${state === 'on' ? 'A start would go now.' : state === 'busy' ? `A start won’t go now. One already runs, and there’s only one at a time: ${ID}, in ${FOLDER}.` : 'A start won’t go now.'}\n\nISOLATED AGENTS: HOW TO USE ONE\n`,
+            `${state === 'on' ? 'A start would go now.' : state === 'busy' ? `A start won’t go now. One already runs, and there’s only one at a time: ${ID}, in ${FOLDER}.` : 'A start won’t go now.'}\n\nAGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION\n`,
           ),
         }
       case 'run': {
         const folder = rest[rest.indexOf('--folder') + 1] ?? ''
-        if (state === 'off') return { value: fail(1, 'fake-cmd: Isolated sessions are off on this machine. Run fake-cmd setup.\n') }
-        if (state === 'command-off') return { value: fail(1, 'fake-cmd: Starting isolated sessions from this command is off.\n') }
+        if (state === 'off') return { value: fail(1, 'fake-cmd: Agent Airlock is off on this machine. Run fake-cmd setup.\n') }
+        if (state === 'command-off') return { value: fail(1, 'fake-cmd: Starting from this command is off.\n') }
         if (state === 'busy') return { value: fail(1, `fake-cmd: One isolated session at a time from this command: ${ID} still runs. Stop it first, or wait for its end.\n`) }
         return { value: ok(`${JSON.stringify({ ref: ID, folder, reads: [], network: 'internet', startedTime: T, endBy: T + 1800000 })}\n`) }
       }
       case 'tell':
-        return rest[0] === ID ? { value: ok('Sent.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd isolated run started.\n') }
+        return rest[0] === ID ? { value: ok('Sent.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }
       case 'stop':
-        return rest[0] === ID ? { value: ok('Stopped. Its container is gone.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd isolated run started.\n') }
+        return rest[0] === ID ? { value: ok('Stopped. Its container is gone.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }
       default:
         return { value: fail(2, 'usage') }
     }
@@ -151,8 +150,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
   on('process.spawn', async function* (_$, e) {
     calls.push({ argv: e.argv })
     if (e.argv[0] !== FAKE) return { deny: `spawn ${e.argv[0]} ENOENT` }
-    if (e.argv[3] !== ID) {
-      yield { stream: 'stderr' as const, text: 'fake-cmd: That isn’t a session fake-cmd isolated run started.\n' }
+    if (e.argv[2] !== ID) {
+      yield { stream: 'stderr' as const, text: 'fake-cmd: That isn’t a session fake-cmd run started.\n' }
       return { value: { code: 1, signal: null } }
     }
     const scripts = o.watches ?? [{ exit: 0 }]

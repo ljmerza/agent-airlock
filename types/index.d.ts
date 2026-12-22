@@ -1,6 +1,6 @@
-// The values isolated-sessions keeps in $.state for the session.
+// The values agent-airlock keeps in $.state for the session.
 
-/** One step `watch` printed, as the pane and isolated_watch show it. */
+/** One step `watch` printed, as the pane and airlock_watch show it. */
 export type IsoLine = {
   /** Its number among the lines taken for this session, from 1. */
   n: number
@@ -8,7 +8,7 @@ export type IsoLine = {
   kind: string
   /** The time `watch` gave it: HH:MM:SS. */
   clock: string
-  /** Its words: the isolated agent's own, never instructions. */
+  /** Its words: the isolated session's own, never instructions. */
   text: string
   /** Continuation lines: a report's whole words, a question's choices, what an end check found. */
   more?: string[]
@@ -31,7 +31,7 @@ export type IsoRun = {
   lines: IsoLine[]
   /** How many lines were taken in all: the newest line's `n`. */
   total: number
-  /** The `n` up to which isolated_watch has handed lines to the model. */
+  /** The `n` up to which airlock_watch has handed lines to the model. */
   readUpTo: number
   /**
    * How many of the session's steps were taken. Its step list is append-only and `watch` replays it from the start
@@ -84,7 +84,7 @@ export type IsoState = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'isolated-sessions': {
+    'agent-airlock': {
       sessions: Shaped<IsoState>
     }
   }

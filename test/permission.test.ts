@@ -7,9 +7,9 @@ import { engine, OPTIONS, said, tool } from './engine'
 import { FAKE, ID, installFake } from './fake'
 
 const ACTING = [
-  ['isolated_start', { folder: '/tmp/copy', task: 'x' }],
-  ['isolated_tell', { id: ID, message: 'hi' }],
-  ['isolated_stop', { id: ID }],
+  ['airlock_start', { folder: '/tmp/copy', task: 'x' }],
+  ['airlock_tell', { id: ID, message: 'hi' }],
+  ['airlock_stop', { id: ID }],
 ] as const
 /** The question about a real call, from a loop a person answers. */
 const CALL = { tool_use_id: 'toolu_1', approver: 'person' as const }
@@ -28,7 +28,7 @@ test('a deny beneath stands', OPTIONS, async ($, on) => {
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'deny' as const, reason: 'blocked by policy' }))
-  expect((await $.tool.check({ tool: tool('isolated_start'), input: { folder: '/tmp/copy', task: 'x' }, ...CALL })).decision).toBe('deny')
+  expect((await $.tool.check({ tool: tool('airlock_start'), input: { folder: '/tmp/copy', task: 'x' }, ...CALL })).decision).toBe('deny')
 })
 
 test('where nobody can be asked the hook still asks: the engine itself turns that ask into a deny', OPTIONS, async ($, on) => {
@@ -61,7 +61,7 @@ const ASKER: { name: string; register: Register } = {
   name: 'asker',
   register: (on) => {
     on('command.run', { command: 'ask-start' }, async ($) => {
-      const verdict = await $.tool.check({ tool: 'mcp__isolated-sessions__isolated_start', input: { folder: '/tmp/copy', task: 'x' } })
+      const verdict = await $.tool.check({ tool: 'mcp__agent-airlock__airlock_start', input: { folder: '/tmp/copy', task: 'x' } })
       return { text: JSON.stringify(verdict) }
     })
   },
@@ -89,7 +89,7 @@ test('the reading tools are left to the engine', OPTIONS, async ($, on) => {
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'allow' as const }))
-  for (const name of ['isolated_guide', 'isolated_status', 'isolated_watch']) {
+  for (const name of ['airlock_guide', 'airlock_status', 'airlock_watch']) {
     expect((await $.tool.check({ tool: tool(name), input: { id: ID }, ...CALL })).decision).toBe('allow')
   }
 })
@@ -112,17 +112,17 @@ test('Bash running the command’s run, tell or stop (any path to it) is an ask'
   mock.clock(on)
   on('tool.check', () => ({ decision: 'allow' as const }))
   for (const command of [
-    `${FAKE} isolated run --folder /tmp/copy <<'TASK'\nx\nTASK`,
-    `fake-cmd isolated tell ${ID} "go on"`,
-    `cd /tmp && ./bin/fake-cmd  isolated   stop ${ID}`,
-    `echo x | fake-cmd isolated tell ${ID}`,
-    `fake-cmd isolated \\\n  stop ${ID}`,
-    `fake-cmd \\\n isolated run --folder /tmp/copy`,
+    `${FAKE} run --folder /tmp/copy <<'TASK'\nx\nTASK`,
+    `fake-cmd tell ${ID} "go on"`,
+    `cd /tmp && ./bin/fake-cmd    stop ${ID}`,
+    `echo x | fake-cmd tell ${ID}`,
+    `fake-cmd \\\n  stop ${ID}`,
+    `fake-cmd \\\n run --folder /tmp/copy`,
   ]) {
     const verdict = await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })
     expect(verdict.decision, command).toBe('ask')
   }
-  for (const command of ['ls -la', `fake-cmd isolated status`, `fake-cmd isolated watch ${ID}`, `fake-cmd isolated guide`, 'my-fake-cmd isolated run --folder x']) {
+  for (const command of ['ls -la', `fake-cmd status`, `fake-cmd watch ${ID}`, `fake-cmd guide`, 'my-fake-cmd run --folder x']) {
     expect((await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })).decision, command).toBe('allow')
   }
 })
@@ -131,16 +131,16 @@ test('a Bash deny stays a deny', OPTIONS, async ($, on) => {
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'deny' as const, reason: 'no' }))
-  expect((await $.tool.check({ tool: 'Bash', input: { command: `fake-cmd isolated stop ${ID}` }, ...CALL })).decision).toBe('deny')
+  expect((await $.tool.check({ tool: 'Bash', input: { command: `fake-cmd stop ${ID}` }, ...CALL })).decision).toBe('deny')
 })
 
 test('a Monitor command that runs the command\u2019s run, tell or stop is an ask too', OPTIONS, async ($, on) => {
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'allow' as const }))
-  const asks = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd isolated tell ${ID} hi` }, ...CALL })
+  const asks = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd tell ${ID} hi` }, ...CALL })
   expect(asks.decision).toBe('ask')
-  const reads = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd isolated watch ${ID}` }, ...CALL })
+  const reads = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd watch ${ID}` }, ...CALL })
   expect(reads.decision).toBe('allow')
 })
 
@@ -150,18 +150,18 @@ test('the mod\u2019s own command, by name or path, is asked about like the confi
   on('tool.check', () => ({ decision: 'allow' as const }))
   const check = async (command: string) => (await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })).decision
   for (const command of [
-    `isolated-sessions isolated run --folder /tmp/copy x`,
-    `/home/me/mods/isolated-sessions/bin/isolated-sessions isolated stop ${ID}`,
-    `"/home/me/my mods/bin/isolated-sessions" isolated tell ${ID} hi`,
-    `python3 ./bin/isolated-sessions isolated run --folder /tmp/copy x`,
-    'isolated-sessions setup',
-    'isolated-sessions isolated setup --update',
-    'isolated-sessions limit unlimited',
-    'isolated-sessions isolated limit 10',
+    `agent-airlock run --folder /tmp/copy x`,
+    `/home/me/mods/agent-airlock/bin/agent-airlock stop ${ID}`,
+    `"/home/me/my mods/bin/agent-airlock" tell ${ID} hi`,
+    `python3 ./bin/agent-airlock run --folder /tmp/copy x`,
+    'agent-airlock setup',
+    'agent-airlock setup --update',
+    'agent-airlock limit unlimited',
+    'agent-airlock limit 10',
   ]) {
     expect(await check(command), command).toBe('ask')
   }
-  for (const command of ['isolated-sessions isolated status', 'isolated-sessions limit', `isolated-sessions isolated watch ${ID}`, 'ls bin/isolated-sessions']) {
+  for (const command of ['agent-airlock status', 'agent-airlock limit', `agent-airlock watch ${ID}`, 'ls bin/agent-airlock']) {
     expect(await check(command), command).toBe('allow')
   }
 })
@@ -170,6 +170,6 @@ test('with another command configured, the mod\u2019s own is still asked about',
   engine(on)
   mock.clock(on)
   on('tool.check', () => ({ decision: 'allow' as const }))
-  const verdict = await $.tool.check({ tool: 'Bash', input: { command: 'isolated-sessions isolated run --folder /tmp/x y' }, ...CALL })
+  const verdict = await $.tool.check({ tool: 'Bash', input: { command: 'agent-airlock run --folder /tmp/x y' }, ...CALL })
   expect(verdict.decision).toBe('ask')
 })

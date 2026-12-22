@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""isolated-sessions: run a separate Claude Code in a Docker container on one folder.
+"""Agent Airlock: run a separate Claude Code in a Docker container on one folder.
 
 Needs Python 3 and Docker, nothing else. No process of its own stays running: each call does its work and exits, and a
 session that ended is finished off (patch, end check, container removed) by the next call that looks at it.
@@ -56,7 +56,7 @@ def state_dir():
     base = os.environ.get("XDG_STATE_HOME", "")
     if not os.path.isabs(base):
         base = os.path.join(HOME, ".local", "state")
-    return os.path.join(base, "isolated-sessions")
+    return os.path.join(base, "agent-airlock")
 
 
 def state(*parts):
@@ -209,7 +209,7 @@ def docker_facts():
 
 
 def image_tag():
-    return "isolated-sessions-%s:latest" % hashlib.sha256(state_dir().encode()).hexdigest()[:10]
+    return "agent-airlock-%s:latest" % hashlib.sha256(state_dir().encode()).hexdigest()[:10]
 
 
 def recipe():
@@ -251,15 +251,15 @@ IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
 
 
 def public_addresses():
-    """The owner's ISOLATED_SESSIONS_PUBLIC_ADDRS (comma separated, or `none`), else one plain GET to ADDRESS_SERVICE."""
-    given = os.environ.get("ISOLATED_SESSIONS_PUBLIC_ADDRS", "").strip()
+    """The owner's AGENT_AIRLOCK_PUBLIC_ADDRS (comma separated, or `none`), else one plain GET to ADDRESS_SERVICE."""
+    given = os.environ.get("AGENT_AIRLOCK_PUBLIC_ADDRS", "").strip()
     if given == "none":
         return []
     if given:
         found = [a.strip() for a in given.split(",") if a.strip()]
         if all(IPV4.match(a) for a in found):
             return found
-        raise Refused("ISOLATED_SESSIONS_PUBLIC_ADDRS is IPv4 addresses with commas between, or `none`.")
+        raise Refused("AGENT_AIRLOCK_PUBLIC_ADDRS is IPv4 addresses with commas between, or `none`.")
     try:
         req = urllib.request.Request(ADDRESS_SERVICE, headers={"User-Agent": "Mozilla/5.0", "Accept": "text/plain"})
         with urllib.request.urlopen(req, timeout=8) as res:
@@ -273,7 +273,7 @@ def public_addresses():
     if isinstance(kept, list) and kept and all(isinstance(a, str) and IPV4.match(a) for a in kept):
         return kept
     raise Refused("This network's public address couldn't be learned (%s), so a session couldn't be kept off it. "
-                  "Set ISOLATED_SESSIONS_PUBLIC_ADDRS to it, or to `none`." % ADDRESS_SERVICE)
+                  "Set AGENT_AIRLOCK_PUBLIC_ADDRS to it, or to `none`." % ADDRESS_SERVICE)
 
 
 # ── Folders ────────────────────────────────────────────────────────────────────────────────────
@@ -584,7 +584,7 @@ def end_check(folder, snap_dir, quarantine, journal):
 # ── A session: its container, its end ──────────────────────────────────────────────────────────
 
 def container_name(ref):
-    return "isolated-sessions-%s" % ref.replace("-", "")[:20]
+    return "agent-airlock-%s" % ref.replace("-", "")[:20]
 
 
 def is_gone(error):
@@ -773,7 +773,7 @@ def run_args(r, facts, hosts, publics):
           "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--dns-search", ".",
           "--health-cmd", '[ "$(date +%%s)" -lt %d ] || kill -KILL "$(cat /run/iso/pid)"' % (end + HARD_GRACE + CHECK_GRACE),
           "--health-interval", "30s", "--health-timeout", "10s", "--health-retries", "1",
-          "--label", "isolated-sessions=1", "--label", "isolated-sessions.ref=%s" % r["ref"],
+          "--label", "agent-airlock=1", "--label", "agent-airlock.ref=%s" % r["ref"],
           "--entrypoint", "/iso-image/entry.sh"]
     env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_CWD": r["folder"],
            "ISO_FOLDERS": json.dumps([r["folder"]] + r["reads"]), "ISO_BASE": r["base"], "ISO_END": end,
@@ -974,14 +974,14 @@ def cmd_run(words):
         out(json.dumps(wire(r)))
     else:
         out("Started " + run_line(r))
-        out("Follow it with: %s isolated watch %s" % (SELF, r["ref"]))
+        out("Follow it with: %s watch %s" % (SELF, r["ref"]))
     return 0
 
 
 def known_run(ref):
     r = load_run(ref)
     if not r:
-        raise Refused("That isn't a session isolated-sessions started. `%s isolated status` lists those running." % SELF)
+        raise Refused("That isn't a session Agent Airlock started. `%s status` lists those running." % SELF)
     return r
 
 
@@ -1134,7 +1134,7 @@ def cmd_watch(words):
     w = Watcher(ref, bool(flags))
     w.say("started", r["startedTime"], run_line(r), **wire(r))
     looked, away, looked_public, publics = 0.0, None, time.time(), None
-    poll = float(os.environ.get("ISOLATED_SESSIONS_POLL", "1"))
+    poll = float(os.environ.get("AGENT_AIRLOCK_POLL", "1"))
     while True:
         if not r.get("ended") and time.time() - looked >= 2 * poll:
             looked = time.time()
@@ -1260,7 +1260,7 @@ def cmd_status(words):
         trouble = str(e)
         running = [r for r in all_runs() if not r.get("ended")]
     image = image_record()
-    out("Isolated sessions: %s; image %s; token %s; running %d" % (
+    out("Agent Airlock: %s; image %s; token %s; running %d" % (
         "off" if why else "on", "built" if image else "not built", "stored" if token() else "not stored", len(running)))
     out("Starting from this command: %s; at a time: %s" % ("off" if why else "on", limit()))
     for w in why + ([trouble] if trouble else []):
@@ -1335,7 +1335,7 @@ def cmd_setup(words):
             shutil.copyfile(os.path.join(IMAGE_DIR, name), os.path.join(ctx, name))
         out("Building the image (the first time takes a few minutes)...")
         a = ["build", "-q", "-f", os.path.join(ctx, "Dockerfile"), "--build-arg", "ISO_UID=%d" % os.getuid(),
-             "--build-arg", "ISO_GID=%d" % os.getgid(), "--label", "isolated-sessions=1", "-t", image_tag()]
+             "--build-arg", "ISO_GID=%d" % os.getgid(), "--label", "agent-airlock=1", "-t", image_tag()]
         if flags:
             a += ["--no-cache", "--pull"]
         code, _, err = docker(*a, ctx, timeout=1800)
@@ -1349,9 +1349,9 @@ def cmd_setup(words):
     return 0
 
 
-GUIDE = """ISOLATED AGENTS: HOW TO USE ONE
+GUIDE = """AGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION
 
-An isolated agent is a separate Claude Code in a Docker container on this machine. It can change one folder, read
+An isolated session is a separate Claude Code in a Docker container on this machine. It can change one folder, read
 the folders you add, and use the internet. Nothing in there asks for permission. It has none of your settings, MCP
 servers, memory or CLAUDE.md. Use it for work that should run by itself, or that is risky on the real files. Start
 one only when the owner asked for it or agreed to it in this conversation.
@@ -1384,7 +1384,7 @@ one only when the owner asked for it or agreed to it in this conversation.
 
 4. Start it. The limit says how many may run at once (1 unless the owner changed it); a start over it is refused.
    --read adds a read-only folder.
-%(self)s isolated run --folder "$COPY" --minutes 60 <<'TASK'
+%(self)s run --folder "$COPY" --minutes 60 <<'TASK'
 Fix the failing tests in test/parser. Change only src/parser and test/parser. Don't add packages.
 Done is: npm test passes. Commit on the branch fix-parser, with messages like "fix: the empty file".
 End by saying what you did and what you couldn't.
@@ -1392,7 +1392,7 @@ TASK
    It prints the id.
 
 5. Follow it to the end. Whoever starts it watches it.
-     %(self)s isolated watch <id>
+     %(self)s watch <id>
    It runs as long as the agent does: start it in the background and read what it has printed, line by line. A filter
    can hold lines back until the end: no head or tail, and grep only with --line-buffered.
      waiting  its turn is done: tell it something, or stop it
@@ -1408,10 +1408,10 @@ TASK
      1   watch lost it: run it again, it starts from the beginning
 
 6. Tell it something.
-     %(self)s isolated tell <id> "Also cover the empty file."
+     %(self)s tell <id> "Also cover the empty file."
 
 7. Stop it when it's done. Its container is removed; the copy stays.
-     %(self)s isolated stop <id>
+     %(self)s stop <id>
 
 8. Read every change before you run any of it, and only after watch or stop said "ended": the check of the folder
    runs then.
@@ -1455,7 +1455,7 @@ def cmd_guide(words):
 COMMANDS = {"run": cmd_run, "watch": cmd_watch, "tell": cmd_tell, "stop": cmd_stop, "status": cmd_status,
             "guide": cmd_guide, "setup": cmd_setup, "limit": cmd_limit}
 
-USAGE = """usage: isolated-sessions isolated <command>
+USAGE = """usage: agent-airlock <command>
   setup [--update]   store the token `claude setup-token` prints (read from stdin) and build the image
   status             what is missing, what runs, what ended with work uncommitted
   guide              how to make the git copy, write the task, follow it and take the work back
@@ -1463,24 +1463,21 @@ USAGE = """usage: isolated-sessions isolated <command>
   watch <id> [--json]    one line per step until it ends: exit 0, 10 check found something, 11 time, 12 other, 1 lost
   tell <id> "<message>"  (from stdin if not given)
   stop <id>
-  limit [1|3|5|10|unlimited]   how many may run at once
-`setup` and `limit` also work without the word `isolated`."""
+  limit [1|3|5|10|unlimited]   how many may run at once"""
 
 
 def main(argv):
-    if argv[:1] and argv[0] in ("setup", "limit"):
-        argv = ["isolated"] + argv
-    if argv[:1] != ["isolated"] or len(argv) < 2 or argv[1] not in COMMANDS:
+    if not argv or argv[0] not in COMMANDS:
         sys.stderr.write(USAGE + "\n")
         return 0 if argv[:1] in ([], ["help"], ["--help"]) else 2
     try:
         ensure_state()
-        return COMMANDS[argv[1]](argv[2:])
+        return COMMANDS[argv[0]](argv[1:])
     except Usage as e:
-        sys.stderr.write("isolated-sessions %s: %s\n%s\n" % (argv[1], e, USAGE))
+        sys.stderr.write("agent-airlock %s: %s\n%s\n" % (argv[0], e, USAGE))
         return 2
     except Refused as e:
-        sys.stderr.write("isolated-sessions: %s\n" % e)
+        sys.stderr.write("agent-airlock: %s\n" % e)
         return 1
     except BrokenPipeError:  # whoever read went away: the watching ends, not the session
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
@@ -1488,7 +1485,7 @@ def main(argv):
     except KeyboardInterrupt:
         return 130
     except (OSError, subprocess.SubprocessError) as e:
-        sys.stderr.write("isolated-sessions: %s\n" % clean(e))
+        sys.stderr.write("agent-airlock: %s\n" % clean(e))
         return 1
 
 

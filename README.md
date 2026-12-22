@@ -1,6 +1,6 @@
-# isolated-sessions
+# Agent Airlock
 
-A Claude Code mod that lets a session start, follow, message and stop an **isolated session**: a separate Claude Code
+Agent Airlock is a Claude Code mod that lets a session start, follow, message and stop an **isolated session**: a separate Claude Code
 in a Docker container on this machine, which can change one folder and use the internet, with nobody asking it for
 permission.
 
@@ -11,48 +11,48 @@ stays running. Each call of its command does its work and exits.
 
 1. Install the mod. From its folder:
    ```sh
-   claude --plugin-dir /path/to/isolated-sessions
+   claude --plugin-dir /path/to/agent-airlock
    ```
 2. Run setup once, in a terminal. It takes the token `claude setup-token` prints (paste it at the prompt, it isn't
    shown) and builds the image:
    ```sh
    claude setup-token
-   /path/to/isolated-sessions/bin/isolated-sessions setup
+   /path/to/agent-airlock/bin/agent-airlock setup
    ```
-   `/isolated status` in Claude Code prints this command with the right path while setup is missing.
+   `/airlock status` in Claude Code prints this command with the right path while setup is missing.
 3. Ask for one: "do this in an isolated session".
 
 ## What it adds
 
-**Tools for the model** (listed as `mcp__isolated-sessions__<name>`):
+**Tools for the model** (listed as `mcp__agent-airlock__<name>`):
 
 | Tool | What it does | Permission |
 |---|---|---|
-| `isolated_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
-| `isolated_status` | Whether isolated sessions are on, and which one runs | engine default |
-| `isolated_start` | `{ folder, task, minutes?, read? }`: starts one. The task goes on stdin, so it stays out of the process list | **always asks** |
-| `isolated_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
-| `isolated_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **always asks** |
-| `isolated_stop` | `{ id }`: ends it and removes its container | **always asks** |
+| `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
+| `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
+| `airlock_start` | `{ folder, task, minutes?, read? }`: starts one. The task goes on stdin, so it stays out of the process list | **always asks** |
+| `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
+| `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **always asks** |
+| `airlock_stop` | `{ id }`: ends it and removes its container | **always asks** |
 
 Start, tell and stop are marked destructive. A `tool.check` hook turns any allow (a rule or a mode) into an ask, so the
 person says yes each time. A deny still stands. Where nobody can be asked, Claude Code itself turns that ask into a
 deny. A call that is only asked about (a plugin's query) or would go straight out without a prompt (a settings hook's
 own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fails, it denies.
 
-The guide tells the model to use the tools, never the command's `isolated run`, `tell` or `stop` in a shell. As a
+The guide tells the model to use the tools, never the command's `run`, `tell` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
-the configured one (its name, or any path ending in it, quoted or not) followed by `isolated run`, `tell` or `stop`,
+the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell` or `stop`,
 or by `setup` or a new `limit` (both change what a start may do), lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
-(`$CMD isolated run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
+(`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
 The start tool tells the model to start one only when the owner asked for it or agreed to it in this conversation,
 and to give it a git copy made as the guide says, never the real folder.
 
-**A pane** (`Isolated session`) that opens when a start succeeds. It shows the id, the folder, the minutes left and the
+**A pane** (`Agent Airlock`) that opens when a start succeeds. It shows the id, the folder, the minutes left and the
 latest steps, coloured by kind. Its Stop button asks for confirmation in Claude Code's own dialog before it stops anything.
-If the pane can't be shown (a narrow terminal) the start's result says so and points to `/isolated watch`.
+If the pane can't be shown (a narrow terminal) the start's result says so and points to `/airlock watch`.
 The steps come from `watch --json`, run in the background from the session's start. Each time a session is followed,
 the command replays it from the start. Where a step line carries the command's `key`, the mod skips the keys it has
 already taken. It keeps them in a compact form, for the current session only: the highest step number per
@@ -63,27 +63,27 @@ steps. After a reload of the mod, it carries on from where it was. A toast and a
 followed session waits for you or has ended. They use fixed words, never the agent's. Watching another id doesn't take the pane over until that id's
 `watch` says it started; then the old `watch` is ended.
 
-**`/isolated`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`.
-`stop` runs only when the person types it (or sends it through Remote Control); the model's way is `isolated_stop`.
+**`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`.
+`stop` runs only when the person types it (or sends it through Remote Control); the model's way is `airlock_stop`.
 
 **A system-prompt section** of under 80 words that names the tools and the yes-first rule. It is added only when
-`isolated status` says, at session start, that isolated sessions are on (image built, token stored, Docker answering).
+the command's `status` says, at session start, that Agent Airlock is on (image built, token stored, Docker answering).
 
-What `watch` prints is the isolated agent's own words. The mod labels it so everywhere it hands it to the model.
+What `watch` prints is the isolated session's own words. The mod labels it so everywhere it hands it to the model.
 
 ## The command
 
-`bin/isolated-sessions` is one Python 3 program with no packages to install. Python rather than Node, because Claude
+`bin/agent-airlock` is one Python 3 program with no packages to install. Python rather than Node, because Claude
 Code is a native program and Node may not be on the machine; rather than bash, because it reads JSON and handles files
 a session wrote, which needs `jq` and much care in a shell.
 
 ```
-isolated-sessions isolated setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-isolated-sessions isolated run --folder <dir> [--read <dir>]... [--minutes N] [--json] "<task>"
-isolated-sessions isolated watch <id> [--json] | tell <id> "<message>" | stop <id>
+agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
+agent-airlock run --folder <dir> [--read <dir>]... [--minutes N] [--json] "<task>"
+agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
 ```
 
-Its state is in `$XDG_STATE_HOME/isolated-sessions` (or `~/.local/state/isolated-sessions`), 0700: the token (0600),
+Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
 `~/.claude`, your Claude credentials or your settings. Nothing removes old session folders: delete `runs/<id>` yourself.
 
@@ -104,7 +104,7 @@ One option of the mod, `command`: empty uses the mod's own command; otherwise an
 - **Network:** internet only, public resolvers. Private, link-local, gateway and host addresses are refused, and so is
   the public address your network is reached at, and IPv6. Tries at these must be refused or it doesn't start.
 - **Public address:** to learn it, the command sends one plain GET to `https://api.ipify.org/` at a start (and every 10
-  minutes while a session is watched). Set `ISOLATED_SESSIONS_PUBLIC_ADDRS` (addresses with commas, or `none`) to say
+  minutes while a session is watched). Set `AGENT_AIRLOCK_PUBLIC_ADDRS` (addresses with commas, or `none`) to say
   it yourself and send nothing.
 - **Time:** 30 minutes unless said, at most 240. The agent is warned 10 minutes before (a third of the time, under 30
   minutes). At the end what it left uncommitted is kept as a patch. A root process in the container ends it 2 minutes

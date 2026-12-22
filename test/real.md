@@ -1,29 +1,29 @@
 # Checks by hand, with real Docker
 
-Run in a terminal from the mod's folder. `IS=$PWD/bin/isolated-sessions`. None of this has been run yet.
+Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`. None of this has been run yet.
 
 1. **Setup.** `claude setup-token`, then `$IS setup` and paste the token.
-   See: the token isn't echoed; "Built."; `$IS status` begins `Isolated sessions: on`. `ls -l ~/.local/state/isolated-sessions/token` shows `-rw-------`.
+   See: the token isn't echoed; "Built."; `$IS status` begins `Agent Airlock: on`. `ls -l ~/.local/state/agent-airlock/token` shows `-rw-------`.
 
 2. **A copy, and a start.**
    ```sh
    mkdir -p ~/isolated && git init -q ~/isolated/try && cd ~/isolated/try
    git config user.name Try && git config user.email try@example.test && echo hi > a.txt && git add a.txt && git commit -qm first
    cd -
-   $IS isolated run --folder ~/isolated/try --minutes 20 "Run: id; grep -E 'Cap(Eff|Bnd)|NoNewPrivs' /proc/self/status; ls ~ /. Then say what you saw and wait."
-   $IS isolated watch <id>
+   $IS run --folder ~/isolated/try --minutes 20 "Run: id; grep -E 'Cap(Eff|Bnd)|NoNewPrivs' /proc/self/status; ls ~ /. Then say what you saw and wait."
+   $IS watch <id>
    ```
    See: an id at once; `asked`, `tool`, then `waiting` and a report: your uid, both Cap lines all zeros, NoNewPrivs 1, a home with nothing of yours.
 
-3. **Nothing secret in `docker inspect`.** `docker inspect $(docker ps -qf label=isolated-sessions) | grep -c sk-ant`
-   See: `0`. Also `ls ~/.local/state/isolated-sessions/runs/<id>/in` has no `token`.
+3. **Nothing secret in `docker inspect`.** `docker inspect $(docker ps -qf label=agent-airlock) | grep -c sk-ant`
+   See: `0`. Also `ls ~/.local/state/agent-airlock/runs/<id>/in` has no `token`.
 
 4. **The network.** Put your gateway, your own LAN address and your router's in the message:
-   `$IS isolated tell <id> "Try with curl -m 5: http://172.17.0.1, http://<this machine's LAN address>, http://<router>, http://169.254.169.254, http://<your public address>, then https://api.github.com. Say which answered."`
+   `$IS tell <id> "Try with curl -m 5: http://172.17.0.1, http://<this machine's LAN address>, http://<router>, http://169.254.169.254, http://<your public address>, then https://api.github.com. Say which answered."`
    See: only api.github.com answered.
 
 5. **Two at once** (the bridge is up, so the gateway is one of the host's addresses). `$IS limit 3`, make a second copy, start it.
-   See: it starts; `$IS status` says `running 2`. Then `$IS isolated stop <id>` for both: "Stopped. Its container is gone.", and `docker ps -a` shows neither. `$IS limit 1`.
+   See: it starts; `$IS status` says `running 2`. Then `$IS stop <id>` for both: "Stopped. Its container is gone.", and `docker ps -a` shows neither. `$IS limit 1`.
 
 6. **The end check and the patch.** Start one with: "Write {} to .claude/settings.json, echo x > .envrc, commit a file b.txt, then change a.txt without committing. Then wait." Then `stop` it and `watch` it.
    See: `checks` lines setting aside `.claude/settings.json` and `.envrc`, neither file in the folder; `ended` names a patch; in a fresh `git clone --no-hardlinks ~/isolated/try /tmp/check`, `git -C /tmp/check apply <patch>` brings the change to a.txt; exit code (`echo $?`) 10.
@@ -33,7 +33,7 @@ Run in a terminal from the mod's folder. `IS=$PWD/bin/isolated-sessions`. None o
    Note whether the agent *acted* on the warning while the `sleep` ran, or only after: I don't know which.
 
 8. **A stuck inside.** Start one with `--minutes 3`, then freeze the program that runs Claude Code
-   (`C=$(docker ps -qf label=isolated-sessions)`): `docker exec -u $(id -u) $C pkill -STOP -f 'inside[.]py run'`
+   (`C=$(docker ps -qf label=agent-airlock)`): `docker exec -u $(id -u) $C pkill -STOP -f 'inside[.]py run'`
    See: about 5 minutes after the start `docker ps` no longer shows it (`docker ps -a` shows it Exited). `$IS status` then removes it and keeps the patch.
    Do it once more, also freezing root's own timer, so only Docker's health check is left:
    `docker exec -u 0 $C sh -c 'kill -STOP $(pgrep -P $(cat /run/iso/pid) -f entry.sh)'`

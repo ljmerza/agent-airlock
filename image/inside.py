@@ -202,7 +202,7 @@ def run():
         if not warned and warn <= now < end:
             warned = True
             left = max(1, round((end - now) / 60))
-            words = ("From the isolated-sessions command: your time ends in %d minute%s. Commit what is worth keeping, "
+            words = ("From Agent Airlock: your time ends in %d minute%s. Commit what is worth keeping, "
                      "and write your report now." % (left, "" if left == 1 else "s"))
             events.add(iso="warned", content=words)
             send(words)

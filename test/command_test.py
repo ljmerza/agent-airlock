@@ -11,14 +11,14 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-COMMAND = os.path.join(ROOT, "bin", "isolated-sessions")
+COMMAND = os.path.join(ROOT, "bin", "agent-airlock")
 STAND_INS = os.path.join(ROOT, "test", "stand-ins")
 TOKEN = "sk-ant-oat01-" + "Zz9_-" * 12
 
 
 class Case(unittest.TestCase):
     def setUp(self):
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="isos-test-"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="airlock-test-"))
         self.addCleanup(self.clean)
         for d in ("home", "docker", "work", "state"):
             os.mkdir(os.path.join(self.tmp, d))
@@ -27,10 +27,10 @@ class Case(unittest.TestCase):
             "HOME": os.path.join(self.tmp, "home"),
             "XDG_STATE_HOME": os.path.join(self.tmp, "state"),
             "FAKE_DOCKER": os.path.join(self.tmp, "docker"),
-            "ISOLATED_SESSIONS_PUBLIC_ADDRS": "203.0.113.7",
-            "ISOLATED_SESSIONS_POLL": "0.05",
+            "AGENT_AIRLOCK_PUBLIC_ADDRS": "203.0.113.7",
+            "AGENT_AIRLOCK_POLL": "0.05",
         }
-        self.state = os.path.join(self.tmp, "state", "isolated-sessions")
+        self.state = os.path.join(self.tmp, "state", "agent-airlock")
 
     def clean(self):
         for f in glob.glob(os.path.join(self.tmp, "docker", "c-*.json")):
@@ -44,7 +44,7 @@ class Case(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def cmd(self, *words, stdin="", code=0, **env):
-        r = subprocess.run([COMMAND, "isolated", *words], input=stdin, capture_output=True, text=True, timeout=60,
+        r = subprocess.run([COMMAND, *words], input=stdin, capture_output=True, text=True, timeout=60,
                            env=dict(self.env, **env))
         self.assertNotIn(TOKEN, r.stdout + r.stderr)
         if code is not None:
@@ -133,11 +133,11 @@ class Setup(Case):
 
     def test_status_says_what_is_missing_then_on(self):
         r = self.cmd("status")
-        self.assertIn("Isolated sessions: off; image not built; token not stored; running 0", r.stdout)
+        self.assertIn("Agent Airlock: off; image not built; token not stored; running 0", r.stdout)
         self.assertIn(COMMAND + " setup", r.stdout)
         self.setup_done()
         r = self.cmd("status")
-        self.assertRegex(r.stdout, r"(?m)^Isolated sessions: on\b")
+        self.assertRegex(r.stdout, r"(?m)^Agent Airlock: on\b")
         self.assertRegex(r.stdout, r"(?m)^Starting from this command: on\b")
 
     def test_docker_down(self):
@@ -152,7 +152,7 @@ class Setup(Case):
         self.setup_done()
         r = self.cmd("guide")
         self.assertTrue(r.stdout.startswith("A start would go now."))
-        for words in ("--no-hardlinks", COMMAND + " isolated run", "Write the task", "git fetch --no-tags"):
+        for words in ("--no-hardlinks", COMMAND + " run", "Write the task", "git fetch --no-tags"):
             self.assertIn(words, r.stdout)
 
 
@@ -349,7 +349,7 @@ class Recorded(Case):
         return self.cmd("watch", self.ref, *flags, code=code)
 
     def follow(self):
-        return subprocess.Popen([COMMAND, "isolated", "watch", self.ref, "--json"], stdout=subprocess.PIPE,
+        return subprocess.Popen([COMMAND, "watch", self.ref, "--json"], stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=self.env)
 
     def test_whole(self):
@@ -540,7 +540,7 @@ class Firewall(unittest.TestCase):
     """image/firewall.sh with stand-in network tools: which rules, in what order, and when it gives up."""
 
     def fire(self, counted, hosts="172.17.0.1,192.168.1.20"):
-        tmp = tempfile.mkdtemp(prefix="isos-fw-")
+        tmp = tempfile.mkdtemp(prefix="airlock-fw-")
         self.addCleanup(shutil.rmtree, tmp)
         with open(os.path.join(tmp, "resolv"), "w") as f:
             f.write("nameserver 192.168.1.1\nnameserver 1.1.1.1\n")

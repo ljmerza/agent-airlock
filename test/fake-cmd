@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# A stand-in for the command's `isolated` subcommands, for trying the mod without starting a real isolated
-# session: set the plugin's `command` option to this file's absolute path. It prints what the real command prints
-# (the same shapes, words and exit codes) and starts nothing.
+# A stand-in for the agent-airlock command, for trying the mod without starting a real isolated session: set the
+# plugin's `command` option to this file's absolute path. It prints what the real command prints (the same shapes,
+# words and exit codes) and starts nothing.
 #
 #   FAKE_ISO_STATE       on (default) | off | busy | command-off   what `status`, `guide` and `run` act as
 #   FAKE_ISO_WATCH_EXIT  how watch ends (default 0, a clean end): 10 found something, 11 time limit, 12 ended without
@@ -19,11 +19,6 @@ STATE=${FAKE_ISO_STATE:-on}
 
 log() { [ -n "${FAKE_ISO_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_ISO_LOG"; return 0; }
 
-if [ "${1:-}" != isolated ]; then
-  echo "usage: fake-cmd isolated <status | guide | run | watch | tell | stop>" >&2
-  exit 2
-fi
-shift
 log "argv: $*"
 what=${1:-}
 shift || true
@@ -31,26 +26,26 @@ shift || true
 case "$what" in
 status)
   if [ "$STATE" = off ]; then
-    echo "Isolated sessions: off; image built; token stored; running 0"
+    echo "Agent Airlock: off; image built; token stored; running 0"
     echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
   elif [ "$STATE" = busy ]; then
-    echo "Isolated sessions: on; image built; token stored; running 1"
+    echo "Agent Airlock: on; image built; token stored; running 1"
     echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
     echo "  $ID  $FOLDER, internet only, stops at 12:30 at the latest"
   else
-    echo "Isolated sessions: on; image built; token stored; running 0"
+    echo "Agent Airlock: on; image built; token stored; running 0"
     echo "Starting from this command: $([ "$STATE" = command-off ] && echo off || echo on)"
   fi
   ;;
 guide)
   case "$STATE" in
   off) echo "A start won’t go now. Only the owner can change that, so tell them what’s missing, and don’t look for a way round it:"
-       echo "- Isolated sessions are off on this machine." ;;
+       echo "- Agent Airlock is off on this machine." ;;
   busy) echo "A start won’t go now. One already runs, and there’s only one at a time: $ID, in $FOLDER." ;;
   *) echo "A start would go now." ;;
   esac
   echo
-  echo "ISOLATED AGENTS: HOW TO USE ONE"
+  echo "AGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION"
   echo
   echo "1. Make a copy, on a new branch from the newest main. Give it the copy, never the real folder."
   ;;
@@ -67,9 +62,9 @@ run)
   done
   task=${1:-$(cat)}
   log "stdin: $task"
-  if [ -z "$folder" ]; then echo "fake-cmd isolated run: run needs one --folder" >&2; exit 2; fi
+  if [ -z "$folder" ]; then echo "fake-cmd run: run needs one --folder" >&2; exit 2; fi
   case "$STATE" in
-  off) echo "fake-cmd: Isolated sessions are off on this machine. Run fake-cmd setup." >&2; exit 1 ;;
+  off) echo "fake-cmd: Agent Airlock is off on this machine. Run fake-cmd setup." >&2; exit 1 ;;
   command-off) echo "fake-cmd: Starting isolated sessions from this command is off." >&2; exit 1 ;;
   busy) echo "fake-cmd: One isolated session at a time from this command: $ID still runs. Stop it first, or wait for its end." >&2; exit 1 ;;
   esac
@@ -82,7 +77,7 @@ run)
 watch)
   id=${1:-}
   if [ "$id" != "$ID" ]; then
-    echo "fake-cmd: That isn’t a session fake-cmd isolated run started. fake-cmd isolated status lists the one running." >&2
+    echo "fake-cmd: That isn’t a session fake-cmd run started. fake-cmd status lists the one running." >&2
     exit 1
   fi
   code=${FAKE_ISO_WATCH_EXIT:-0}
@@ -121,15 +116,15 @@ tell)
   id=${1:-}
   msg=${2:-$(cat)}
   log "stdin: $msg"
-  if [ "$id" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd isolated run started." >&2; exit 1; fi
+  if [ "$id" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd run started." >&2; exit 1; fi
   echo "Sent."
   ;;
 stop)
-  if [ "${1:-}" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd isolated run started." >&2; exit 1; fi
+  if [ "${1:-}" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd run started." >&2; exit 1; fi
   echo "Stopped. Its container is gone."
   ;;
 *)
-  echo "usage: fake-cmd isolated <status | guide | run | watch | tell | stop>" >&2
+  echo "usage: fake-cmd <status | guide | run | watch | tell | stop>" >&2
   exit 2
   ;;
 esac

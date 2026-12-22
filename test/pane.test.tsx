@@ -6,11 +6,11 @@ import { engine, moving, OPTIONS, run } from './engine'
 import { FOLDER, ID, T, installFake, type FakeOptions } from './fake'
 
 const PANE = {
-  plugin: 'isolated-sessions',
+  plugin: 'agent-airlock',
   component: 'Pane',
-  requestId: 'isolated-session',
+  requestId: 'agent-airlock',
   props: {
-    title: 'Isolated session',
+    title: 'Agent Airlock',
     isFocused: false,
     bodyColumns: 100,
     placement: 'dock',
@@ -37,14 +37,14 @@ async function started($: Engine, on: On, o: FakeOptions) {
   const got = engine(on)
   const calls = installFake(on, o)
   const clock = mock.clock(on, { now: NOW })
-  await run($, 'isolated_start', { folder: FOLDER, task: 'x' })
+  await run($, 'airlock_start', { folder: FOLDER, task: 'x' })
   await clock.settle()
   return { got, calls, clock }
 }
 
 test('the pane shows the followed session: id, folder, its state, the steps coloured by kind, each row keyed', OPTIONS, async ($, on) => {
   const { got } = await started($, on, { watches: [{ exit: 1 }] })
-  expect(got.panes).toEqual(['isolated-session'])
+  expect(got.panes).toEqual(['agent-airlock'])
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
     expect((await ui.find({ type: 'Text', text: /^Isolated session / }))?.text).toBe(`Isolated session ${ID}`)
@@ -96,7 +96,7 @@ test('the minutes left count down while it is followed', { ...OPTIONS, timeoutMs
 
 test('after watching a mistyped id the pane still shows the followed session', OPTIONS, async ($, on) => {
   const { clock } = await started($, on, { watches: [{ exit: 1 }] })
-  await moving(clock, run($, 'isolated_watch', { id: 'typo' }))
+  await moving(clock, run($, 'airlock_watch', { id: 'typo' }))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /^Isolated session / }))?.text).toBe(`Isolated session ${ID}`)
   await ui.unmount()
@@ -108,7 +108,7 @@ test('Stop asks first; "Stop it" stops it', OPTIONS, async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'stop' })
   expect(asked[0]).toContain(`Stop isolated session ${ID}?`)
-  expect(calls.filter((c) => c.argv[2] === 'stop').map((c) => c.argv[3])).toEqual([ID])
+  expect(calls.filter((c) => c.argv[1] === 'stop').map((c) => c.argv[2])).toEqual([ID])
   expect(got.toasts).toContain('Isolated session stopped.')
   await ui.unmount()
 })
@@ -118,7 +118,7 @@ test('Stop asks first; "Keep it running" stops nothing', OPTIONS, async ($, on) 
   const { calls } = await started($, on, { watches: [{ exit: 1 }] })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'stop' })
-  expect(calls.filter((c) => c.argv[2] === 'stop')).toHaveLength(0)
+  expect(calls.filter((c) => c.argv[1] === 'stop')).toHaveLength(0)
   await ui.unmount()
 })
 

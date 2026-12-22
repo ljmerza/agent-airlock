@@ -1,4 +1,4 @@
-// Reading what `<cmd> isolated watch <id> --json` prints: one JSON object per line, `{ step, time, ... }`.
+// Reading what `<cmd> watch <id> --json` prints: one JSON object per line, `{ step, time, ... }`.
 // Pure functions, no `$`: the hooks module and the tests both use them.
 
 import type { IsoLine } from '../types'
@@ -93,7 +93,7 @@ export function takeLine(raw: string): Taken {
           const detail = str(one.detail)
           return `${i + 1}. ${tick}${str(one.caption)}${detail ? ` (${detail})` : ''}`
         })
-        more.push('answer with isolated_tell and the number of a choice')
+        more.push('answer with airlock_tell and the number of a choice')
         return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey }
       }
       return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, role: 'waiting', waitingKey }

@@ -10,7 +10,7 @@ export function engine(on: On, o: EngineOptions = {}): Got {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('tool.register', (_$, e) => {
     got.tools.push(e.name)
-    return { value: { tool: `mcp__isolated-sessions__${e.name}` } }
+    return { value: { tool: `mcp__agent-airlock__${e.name}` } }
   })
   on('command.register', (_$, e) => {
     got.commands.push(e.name)
@@ -45,7 +45,7 @@ export function yes(on: On): void {
 
 export const OPTIONS = { options: { command: '/opt/fake/fake-cmd' } }
 export const MISSING = { options: { command: '/no/such/cmd' } }
-export const tool = (name: string) => `mcp__isolated-sessions__${name}` as const
+export const tool = (name: string) => `mcp__agent-airlock__${name}` as const
 
 let uses = 0
 /** Runs one of the mod's tools as the engine does once a call was allowed (its permission is tested on its own). */
@@ -58,9 +58,9 @@ export function run($: Engine, name: string, args: Record<string, unknown> = {})
 export const said = (r: { text?: string; deny?: string; result?: unknown }): string =>
   r.deny ?? r.text ?? (typeof r.result === 'string' ? r.result : JSON.stringify(r.result))
 
-/** The person typing `/isolated <args>` at the prompt (or the origin given). */
+/** The person typing `/airlock <args>` at the prompt (or the origin given). */
 export const typed = (args: string, kind: 'composer' | 'sdk' | 'bridge' = 'composer') => ({
-  command: 'isolated',
+  command: 'airlock',
   args,
   origin: { kind },
   presentation: { isFullscreen: true, columns: 160 },

@@ -1,4 +1,4 @@
-# The image an isolated session runs in. Built by `isolated-sessions setup` from a copy of this folder.
+# The image an isolated session runs in. Built by `agent-airlock setup` from a copy of this folder.
 # Claude Code is installed in the image: nothing of the host's own install, settings or sign-in goes in.
 FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 
