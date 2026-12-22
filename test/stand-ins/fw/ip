@@ -1,0 +1,5 @@
+#!/bin/sh
+case "$*" in
+*default*) echo "default via 172.17.0.1 dev eth0" ;;
+*) echo "172.17.0.0/16 dev eth0" ;;
+esac

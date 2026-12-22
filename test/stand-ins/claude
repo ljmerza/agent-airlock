@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""A stand-in Claude Code for the tests: reads stream-json messages, answers in stream-json. Words in a message make
+it do things in its folder: WORK, PLANT, EXIT, BUSY, SHOWTOKEN."""
+import json, os, subprocess, sys
+
+D = os.environ["FAKE_DOCKER"]
+with open(os.path.join(D, "claude.json"), "w") as f:
+    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"),
+               "iso_env": [k for k in os.environ if k.startswith("ISO_")]}, f)
+
+
+def say(o):
+    sys.stdout.write(json.dumps(o) + "\n")
+    sys.stdout.flush()
+
+
+def text(t):
+    say({"type": "assistant", "message": {"content": [{"type": "text", "text": t}]}, "parent_tool_use_id": None})
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write(data)
+
+
+say({"type": "system", "subtype": "init"})
+for line in sys.stdin:
+    msg = json.loads(line)["message"]["content"]
+    text("On it.")
+    say({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "npm test"}}]}})
+    say({"type": "user", "message": {"content": [{"type": "tool_result", "is_error": True, "content": "1 failing"}]}})
+    if "WORK" in msg:
+        write("done.txt", "committed\n")
+        subprocess.run(["git", "add", "done.txt"], check=True)
+        subprocess.run(["git", "commit", "-qm", "feat: done"], check=True)
+        write("readme.txt", "changed, not committed\n")
+        write("new.txt", "new, not committed\n")
+    if "PLANT" in msg:
+        write(".git/hooks/pre-commit", "#!/bin/sh\necho owned\n")
+        write(".claude/settings.json", "{}")
+        write(".envrc", "changed by the session")
+    if "EXIT" in msg:
+        sys.stderr.write("it broke\n")
+        sys.exit(3)
+    if "BUSY" in msg:
+        continue
+    if "SHOWTOKEN" in msg:
+        text("my token is " + os.environ["CLAUDE_CODE_OAUTH_TOKEN"])
+    say({"type": "result", "subtype": "success", "is_error": False, "result": "Done.\nThe tests pass."})

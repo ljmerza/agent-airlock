@@ -1,0 +1,13 @@
+#!/bin/sh
+# Stand-in: notes each call; its counters say that only the set named by $COUNTED refused the tries.
+case "$1" in
+-nvxL)
+  n=$(cat "$T/hits" 2>/dev/null || echo 0)
+  for s in iso-host iso-public iso-local; do
+    c=0
+    [ "$s" = "$COUNTED" ] && c=$n
+    echo "$c 0 REJECT all -- * * 0.0.0.0/0 0.0.0.0/0 match-set $s dst"
+  done
+  ;;
+*) echo "iptables $*" >>"$T/log" ;;
+esac

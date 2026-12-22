@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""A stand-in `docker` for the command's tests. It keeps "containers" as files under $FAKE_DOCKER. With
+FAKE_AGENT=1 a `run -d` starts the real image/inside.py on this machine with the stand-in `claude`; without it the
+container only prints its ready mark, and a test writes what the session "said" itself.
+"""
+import json, os, signal, subprocess, sys, time
+
+D = os.environ["FAKE_DOCKER"]
+HERE = os.path.dirname(os.path.realpath(__file__))
+INSIDE = os.path.join(HERE, "..", "..", "image", "inside.py")
+args = sys.argv[1:]
+with open(os.path.join(D, "calls.jsonl"), "a") as f:
+    f.write(json.dumps(args) + "\n")
+
+
+def path(name):
+    return os.path.join(D, "c-" + name + ".json")
+
+
+def load(name):
+    try:
+        with open(path(name)) as f:
+            return json.load(f)
+    except OSError:
+        sys.stderr.write("Error: No such container: %s\n" % name)
+        sys.exit(1)
+
+
+def save(name, c):
+    with open(path(name), "w") as f:
+        json.dump(c, f)
+
+
+def values(flag):
+    return [v for a, v in zip(args, args[1:]) if a == flag]
+
+
+def mounts():
+    out = []
+    for m in values("--mount"):
+        f = dict(x.split("=", 1) for x in m.split(",") if "=" in x)
+        out.append({"Type": "bind", "Source": f["src"], "Destination": f["dst"], "RW": not m.endswith(",readonly")})
+    return out
+
+
+def exit_code(name, c):
+    """None while it runs."""
+    if c.get("exit") is not None:
+        return c["exit"]
+    try:
+        with open(os.path.join(D, "exit-" + name)) as f:
+            text = f.read().strip()
+        return int(text) if text else None
+    except OSError:
+        return None
+
+
+def end(name, c, code):
+    if c.get("pid") and exit_code(name, c) is None:
+        try:
+            os.killpg(c["pid"], signal.SIGKILL)
+        except OSError:
+            pass
+    if exit_code(name, c) is None:
+        c["exit"] = code
+        save(name, c)
+
+
+if os.environ.get("FAKE_DOWN"):
+    sys.stderr.write("Cannot connect to the Docker daemon: dial unix /var/run/docker.sock: connect: no such file or directory\n")
+    sys.exit(1)
+
+what = args[0]
+if what == "version":
+    print("27.0")
+elif what == "info":
+    print(json.dumps({"SecurityOptions": os.environ.get("FAKE_SECURITY", "name=apparmor,name=seccomp").split(","), "NCPU": 2}))
+elif what == "context":
+    print(os.environ.get("FAKE_ENDPOINT", "unix:///var/run/docker.sock"))
+elif what == "image":
+    print("sha256:" + "a" * 64)
+elif what == "build":
+    with open(os.path.join(D, "context.json"), "w") as f:
+        json.dump(sorted(os.listdir(args[-1])), f)
+elif what == "run" and "--rm" in args:  # the helper that takes a patch with no network
+    src = {m["Destination"]: m["Source"] for m in mounts()}
+    i = args.index("patch")
+    folder, base = args[i + 1], args[i + 2]
+    sys.exit(subprocess.run([sys.executable, INSIDE, "patch", folder, base, src["/iso-out"]]).returncode)
+elif what == "run":
+    if os.environ.get("FAKE_RUN_FAILS"):
+        sys.stderr.write("docker: Error response from daemon: no space left.\n")
+        sys.exit(125)
+    name = values("--name")[0]
+    env = dict(v.split("=", 1) for v in values("-e"))
+    m = mounts()
+    if os.environ.get("FAKE_EXTRA_MOUNT"):
+        m.append({"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": True})
+    c = {"mounts": m, "env": env, "args": args, "exit": None,
+         "host": {"Privileged": False, "ReadonlyRootfs": True, "CapAdd": ["CAP_" + x for x in values("--cap-add")],
+                  "SecurityOpt": values("--security-opt")}}
+    src = {x["Destination"]: x["Source"] for x in m}
+    ready = os.environ.get("FAKE_READY", "ok")
+    with open(os.path.join(src["/iso-out"], "ready"), "w") as f:
+        f.write(ready + "\n")
+    if ready != "ok":
+        c["exit"] = 1
+    elif os.environ.get("FAKE_AGENT"):
+        home = os.path.join(D, "home-" + name)
+        os.makedirs(home)
+        inner = dict(os.environ, **{k: v for k, v in env.items() if k.startswith("ISO_")})
+        inner.update(ISO_IN=src["/iso-in"], ISO_OUT=src["/iso-out"], HOME=home, FAKE_DOCKER=D)
+        if os.environ.get("FAKE_SECONDS"):  # a time limit that a test can wait for
+            now = time.time()
+            inner["ISO_END"] = str(now + float(os.environ["FAKE_SECONDS"]))
+            inner["ISO_WARN"] = str(now + float(os.environ["FAKE_SECONDS"]) / 2)
+        p = subprocess.Popen(["sh", "-c", '"$0" "$1" run; echo $? > "$2"', sys.executable, INSIDE, os.path.join(D, "exit-" + name)],
+                             env=inner, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=open(os.path.join(D, "inside-" + name + ".log"), "w"), start_new_session=True)
+        c["pid"] = p.pid
+    else:
+        with open(os.path.join(src["/iso-out"], "started"), "w") as f:
+            f.write("ok\n")
+    save(name, c)
+    print("cid")
+elif what == "inspect":
+    name = args[-1]
+    c = load(name)
+    code = exit_code(name, c)
+    print(json.dumps([{"State": {"Running": code is None, "ExitCode": code or 0, "FinishedAt": "0001-01-01T00:00:00Z"},
+                       "Mounts": c["mounts"], "HostConfig": c["host"]}]))
+elif what == "kill":
+    end(args[-1], load(args[-1]), 137)
+elif what == "rm":
+    name = args[-1]
+    end(name, load(name), 137)
+    os.unlink(path(name))
+elif what == "wait":
+    name = args[-1]
+    until = time.time() + 20
+    while time.time() < until:
+        code = exit_code(name, load(name))
+        if code is not None:
+            print(code)
+            sys.exit(0)
+        if not load(name).get("pid"):  # nothing runs inside: it ends as the supervisor would on a stop
+            c = load(name)
+            c["exit"] = 41
+            save(name, c)
+        time.sleep(0.05)
+    sys.exit(1)
+elif what == "exec":
+    pass
+else:
+    sys.stderr.write("stand-in docker: unknown %s\n" % what)
+    sys.exit(2)

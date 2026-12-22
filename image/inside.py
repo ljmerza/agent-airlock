@@ -1,0 +1,247 @@
+"""What runs in an isolated session's container as the session's user, with no capabilities.
+
+  inside.py run    starts Claude Code headless, passes it each message from /iso-in/inbox, writes what it says to
+                   /iso-out/events.jsonl, warns it near the end, ends it at its time or on /iso-in/stop, and keeps
+                   what it left uncommitted as a patch. Exit: 40 time up, 41 stopped, 42 Claude Code ended by itself.
+  inside.py patch <folder> <base> <out>
+                   only the patch, for a container that ended without taking it.
+"""
+import json
+import os
+import select
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+IN = os.environ.get("ISO_IN", "/iso-in")
+OUT = os.environ.get("ISO_OUT", "/iso-out")
+EXIT_TIME, EXIT_STOP, EXIT_AGENT = 40, 41, 42
+EVENTS_MAX = 100 * 1024 * 1024
+LINE_MAX = 4 * 1024 * 1024
+PATCH_MAX = 20 * 1024 * 1024
+NEW_FILE_MAX = 1024 * 1024
+NEW_FILES_MAX = 200
+
+
+def remove(path):
+    """Whatever is at [path], gone: a session could have planted a link or a folder under our names."""
+    try:
+        if stat.S_ISDIR(os.lstat(path).st_mode):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    except OSError:
+        pass
+
+
+def write_new(path, data):
+    tmp = path + ".tmp"
+    remove(tmp)
+    remove(path)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.rename(tmp, path)
+
+
+def take_patch(folder, base, out):
+    """Writes out/left.patch (uncommitted work, new files too) and out/kept.json. Never changes the folder."""
+    kept = {"uncommitted": 0, "notInPatch": [], "commits": [], "cannot": None, "isCut": False}
+    cfg = tempfile.NamedTemporaryFile("w", delete=False)
+    cfg.write("[safe]\n\tdirectory = *\n")
+    cfg.close()
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": tempfile.gettempdir(), "GIT_CONFIG_GLOBAL": cfg.name,
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_LITERAL_PATHSPECS": "1"}
+
+    def git(*args, ok=(0,)):
+        r = subprocess.run(["git", "-C", folder, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=30)
+        if r.returncode not in ok:
+            raise RuntimeError("git %s failed" % args[0])
+        return r.stdout
+
+    flags = ["--binary", "--no-color", "--no-ext-diff", "--no-textconv"]
+    try:
+        changed = [n for n in git("diff", "--name-only", "--no-renames", "-z", "HEAD", "--").split(b"\0") if n]
+        fresh = [n for n in git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0") if n]
+        kept["uncommitted"] = len(changed) + len(fresh)
+        patch = git("diff", *flags, "--no-renames", "HEAD", "--") if changed else b""
+        if len(patch) > PATCH_MAX:
+            patch, kept["isCut"] = b"", True
+            kept["notInPatch"] += [os.fsdecode(n) for n in changed[:100]]
+        for i, raw in enumerate(fresh):
+            name = os.fsdecode(raw)
+            try:
+                st = os.lstat(os.path.join(folder, name))
+                plain = stat.S_ISLNK(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_size <= NEW_FILE_MAX)
+                if not plain or i >= NEW_FILES_MAX or len(patch) > PATCH_MAX:
+                    raise RuntimeError("left out")
+                patch += git("diff", "--no-index", *flags, "--", "/dev/null", name, ok=(0, 1))
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                if len(kept["notInPatch"]) < 100:
+                    kept["notInPatch"].append(name)
+        remove(os.path.join(out, "left.patch"))
+        if patch:
+            write_new(os.path.join(out, "left.patch"), patch)
+        if base:
+            log = git("log", "--no-color", "--format=%h %s", "-n", "100", "%s..HEAD" % base, "--")
+            kept["commits"] = log.decode("utf-8", "replace").splitlines()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+        kept["cannot"] = str(e)[:200]
+    finally:
+        os.unlink(cfg.name)
+    write_new(os.path.join(out, "kept.json"), json.dumps(kept).encode())
+    return kept
+
+
+class Events:
+    def __init__(self, path):
+        remove(path)
+        self.f = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb")
+        self.size = 0
+
+    def add(self, **o):
+        line = (json.dumps({"t": int(time.time() * 1000), **o}) + "\n").encode()
+        if self.size > EVENTS_MAX:
+            return
+        self.size += len(line)
+        if self.size > EVENTS_MAX:
+            line = (json.dumps({"t": int(time.time() * 1000), "iso": "problem",
+                                "content": "too much output: the rest isn't kept"}) + "\n").encode()
+        self.f.write(line)
+        self.f.flush()
+
+
+def setup_home(folders):
+    home = os.environ["HOME"]
+    trusted = {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True, "projectOnboardingSeenCount": 1}
+    config = {"hasCompletedOnboarding": True, "autoUpdates": False, "bypassPermissionsModeAccepted": True,
+              "projects": {p: dict(trusted) for p in folders}}
+    write_new(os.path.join(home, ".claude.json"), json.dumps(config).encode())
+    write_new(os.path.join(home, ".gitconfig"), b"[safe]\n\tdirectory = *\n")
+
+
+def inbox(after):
+    """The messages numbered above [after], in order."""
+    found = []
+    try:
+        names = os.listdir(os.path.join(IN, "inbox"))
+    except OSError:
+        return found
+    for n in sorted(names):
+        if n.isdigit() and int(n) > after:
+            with open(os.path.join(IN, "inbox", n), encoding="utf-8", errors="replace") as f:
+                found.append((int(n), f.read()))
+    return found
+
+
+def kill_all(proc):
+    """Claude Code and everything it started, so nothing writes while the patch is taken."""
+    if os.environ.get("ISO_KILL_ALL") == "1":  # only in the container: it is every process of this user
+        try:
+            os.kill(-1, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+
+
+def run():
+    try:  # not dumpable: what it runs can't trace this process or reach its open files
+        import ctypes
+        ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)
+    except (OSError, AttributeError):
+        pass
+    cwd = os.environ["ISO_CWD"]
+    folders = json.loads(os.environ.get("ISO_FOLDERS") or "[]") or [cwd]
+    end = float(os.environ["ISO_END"])
+    warn = float(os.environ["ISO_WARN"])
+    while not os.path.exists(os.path.join(IN, "go")):  # the command checks the container first
+        if time.time() > end or os.path.exists(os.path.join(IN, "stop")):
+            return EXIT_STOP
+        time.sleep(0.1)
+    setup_home(folders)
+    with open(os.path.join(IN, "token"), encoding="ascii") as f:
+        token = f.read().strip()
+    events = Events(os.path.join(OUT, "events.jsonl"))
+    args = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
+    for p in folders[1:]:
+        args += ["--add-dir", p]
+    errors = tempfile.TemporaryFile()
+    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token, DISABLE_AUTOUPDATER="1")
+    for k in [k for k in env if k.startswith("ISO_")]:
+        del env[k]
+    proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                            start_new_session=True)
+    write_new(os.path.join(OUT, "started"), b"ok\n")
+
+    def send(text):
+        msg = {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None}
+        try:
+            proc.stdin.write((json.dumps(msg) + "\n").encode())
+            proc.stdin.flush()
+        except OSError:
+            pass
+
+    buf, seen, warned, why = b"", 0, False, None
+    fd = proc.stdout.fileno()
+    while why is None:
+        for n, text in inbox(seen):
+            seen = n
+            events.add(iso="asked", content=text, n=n)
+            send(text)
+        now = time.time()
+        if not warned and warn <= now < end:
+            warned = True
+            left = max(1, round((end - now) / 60))
+            words = ("From the isolated-sessions command: your time ends in %d minute%s. Commit what is worth keeping, "
+                     "and write your report now." % (left, "" if left == 1 else "s"))
+            events.add(iso="warned", content=words)
+            send(words)
+        if now >= end:
+            why = EXIT_TIME
+        elif os.path.exists(os.path.join(IN, "stop")):
+            why = EXIT_STOP
+        if select.select([fd], [], [], 0 if why else 0.3)[0]:
+            data = os.read(fd, 65536)
+            if not data:
+                why = why or EXIT_AGENT
+            buf += data
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                try:
+                    events.add(ev=json.loads(line))
+                except ValueError:
+                    pass
+            if len(buf) > LINE_MAX:
+                buf = b""
+        elif proc.poll() is not None:
+            why = why or EXIT_AGENT
+    code = proc.poll()
+    if why == EXIT_AGENT and code is None:
+        try:
+            code = proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+    kill_all(proc)
+    errors.seek(0, os.SEEK_END)
+    errors.seek(max(0, errors.tell() - 2000))
+    said = errors.read().decode("utf-8", "replace").replace(token, "[token]")
+    take_patch(cwd, os.environ.get("ISO_BASE", ""), OUT)
+    write_new(os.path.join(OUT, "end.json"), json.dumps({"code": code, "stderr": said}).encode())
+    return why
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["patch"] and len(sys.argv) == 5:
+        take_patch(sys.argv[2], sys.argv[3], sys.argv[4])
+        sys.exit(0)
+    sys.exit(run())
