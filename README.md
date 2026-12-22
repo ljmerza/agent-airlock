@@ -88,13 +88,12 @@ The option `tellSessions` in `/config`, or `/airlock context off|can|always` for
   needs your yes). Small things, and what needs the real folder, a sign-in or your local network, it does itself.
 
 **What always means.** Agents start by themselves, up to the limit, and each uses your plan. Start no longer asks, and
-when every folder it names is the project folder or a [copy](#copies) Airlock made (any other, to change or to
-read, asks). Nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
+when the folder to change is the project folder or a [copy](#copies) Airlock made, and every `--read` folder is such
+a copy (any other asks). Nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
 Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks.
 
-In this mode it always works on a copy, so it never has your real folder to change. **Reading is different:** the
-project folder can be given with `--read` without asking, and that is the real folder, with your uncommitted and
-ignored files (a `.env` among them), in a session that has the internet. Only you can turn always on, with the option
+In this mode it always works on a copy, so it never has your real folder to change. A `--read` of a real folder, your
+project's too, asks as before, since that would show it your uncommitted and ignored files. Only you can turn always on, with the option
 or by typing `/airlock context always`. The mod doesn't watch your settings files: if Claude may edit them without
 asking, it could set the option.
 

@@ -3,8 +3,8 @@
 // network, time limit, end check); this module only runs it, shows what it prints, and decides nothing about safety.
 // Its tools that act (start, tell, stop) go to the person's permission ask, and so does a shell command that runs
 // the command's run, tell, stop, setup or a new limit. The one exception is "always" mode, which only the person turns
-// on: there a session always works on a copy the command makes, start doesn't ask when the folders are the project's
-// or such copies, nor do tell and stop for a session this Claude session started, and a call to the Agent tool is sent
+// on: there a session always works on a copy the command makes, start doesn't ask when that is of the project or of
+// such a copy and it reads only such copies, nor do tell and stop for a session this Claude session started, and a call to the Agent tool is sent
 // back once towards airlock_start.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
@@ -608,17 +608,17 @@ async function madeCopies($: EngineInterface): Promise<string[]> {
 }
 
 /**
- * Whether a start names only the session's project folder and copies the command made, to change or to read. Exact
- * paths: any other spelling is another folder, and asks.
+ * Whether a start may go without asking: it changes (by way of a copy) the session's project folder or a copy the
+ * command made, and reads only such copies. A read is the folder itself, so a real one, the project's too, asks.
+ * Exact paths: any other spelling is another folder.
  */
 async function ownFolders($: EngineInterface, input: unknown): Promise<boolean> {
-  const { folder, read: reads } = (input ?? {}) as { folder?: unknown; read?: unknown }
-  if (reads !== undefined && !Array.isArray(reads)) return false
-  const asked: unknown[] = [folder, ...((reads as unknown[] | undefined) ?? [])]
-  const root = await $.session.root()
-  if (asked.every((f) => f === root)) return true
-  const own = new Set<unknown>([root, ...(await madeCopies($))])
-  return asked.every((f) => own.has(f))
+  const { folder, read: reads = [] } = (input ?? {}) as { folder?: unknown; read?: unknown }
+  if (!Array.isArray(reads)) return false
+  const isProject = folder === (await $.session.root())
+  if (isProject && reads.length === 0) return true
+  const copies = new Set<unknown>(await madeCopies($))
+  return (isProject || copies.has(folder)) && reads.every((f) => copies.has(f))
 }
 
 /** Whether, in "always" mode, this start, message or stop goes without asking the person. */

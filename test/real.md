@@ -64,4 +64,5 @@ token pasted at a prompt), 9 to 13, and anything on a Mac.
     `$IS run --folder <project> --copy "Add a line to a file, commit it, then wait."`, then `$IS stop <id>`.
     See: the answer names `~/airlock/<name>-<id>` and one file left behind; `git -C <project> status` is as before.
     `$IS copies remove <id>` refuses; run the fetch command it printed, look, merge; then the remove goes through.
-    In Claude Code in always mode: a start on the project has no dialog, one on another folder has.
+    In Claude Code in always mode: a start on the project has no dialog; one on another folder, or with the project
+    folder as `read`, has.

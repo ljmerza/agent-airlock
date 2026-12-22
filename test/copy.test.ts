@@ -48,7 +48,7 @@ test('the copiesFolder option is handed over', mode('can', { copiesFolder: '/srv
 
 test('always: the project folder and copies Airlock made start without asking', mode('always'), async ($, on) => {
   await session($, on)
-  for (const input of [{ folder: PROJECT }, { folder: MADE }, { folder: PROJECT, read: [MADE, PROJECT] }, { folder: MADE, read: [] }]) {
+  for (const input of [{ folder: PROJECT }, { folder: MADE }, { folder: PROJECT, read: [MADE] }, { folder: MADE, read: [] }, { folder: MADE, read: [MADE] }]) {
     expect(await check($, input), JSON.stringify(input)).toBe('allow')
   }
 })
@@ -61,6 +61,10 @@ test('always: any other folder, to change or to read, asks', mode('always'), asy
     { folder: `${PROJECT}/../other` },
     { folder: '/tmp' },
     { folder: PROJECT, read: ['/tmp/docs'] },
+    // A read is the real folder itself: the project's asks too.
+    { folder: PROJECT, read: [PROJECT] },
+    { folder: MADE, read: [PROJECT] },
+    { folder: PROJECT, read: [MADE, PROJECT] },
     { folder: MADE, read: [PROJECT, '/tmp/docs'] },
     { folder: PROJECT, read: '/tmp/docs' },
     {},
