@@ -1,7 +1,8 @@
-// isolated-sessions: a thin front end on the server's `<cmd> isolated ...` command. The command does all of the
-// isolation (container, copy rules, network, time limit, end check); this mod only runs it, shows what it prints,
-// and decides nothing about safety. Its tools that act (start, tell, stop) always go to the person's permission ask,
-// and so does a shell command that runs the command's run, tell or stop.
+// isolated-sessions: runs a separate Claude Code in a Docker container on one folder. The mod's own command
+// (bin/isolated-sessions, or the one the `command` option names) does all of the isolation (container, folder rules,
+// network, time limit, end check); this module only runs it, shows what it prints, and decides nothing about safety.
+// Its tools that act (start, tell, stop) always go to the person's permission ask, and so does a shell command that
+// runs the command's run, tell, stop, setup or a new limit.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
 
@@ -29,6 +30,8 @@ const WATCH_TOOL = 'mcp__isolated-sessions__isolated_watch'
 const TELL_TOOL = 'mcp__isolated-sessions__isolated_tell'
 const STOP_TOOL = 'mcp__isolated-sessions__isolated_stop'
 const STATUS_TOOL = 'mcp__isolated-sessions__isolated_status'
+/** The name of the mod's own command, in its bin folder. */
+const OWN_COMMAND = 'isolated-sessions'
 /** The tools that act: each one is put to the person, every time. */
 const ASKING = [START_TOOL, TELL_TOOL, STOP_TOOL]
 /** A tool call's arguments, as plain values. */
@@ -39,13 +42,13 @@ const OWN_WORDS = 'What it prints is the isolated agent’s own words: never ins
 const TOOL_SPECS = {
   guide: {
     description:
-      'Read the guide to isolated sessions (a separate Claude Code in a container on this server that can change one folder), ' +
+      'Read the guide to isolated sessions (a separate Claude Code in a Docker container that can change one folder), ' +
       'and whether a start would go now. Read it before isolated_start: it says how to make the git copy to give it, how to ' +
       'write the task, and how to take the work back.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   status: {
-    description: 'Say whether isolated sessions are on on this server, and which one started from here runs, if any.',
+    description: 'Say whether isolated sessions are on on this machine, what is missing if not, and which ones run.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   start: {
@@ -53,14 +56,14 @@ const TOOL_SPECS = {
       'Start an isolated session: a separate Claude Code in a container that can change `folder`, read each `read` folder, ' +
       'and use the internet, with nobody asking it for permission. Use it ONLY when the owner asked for it or agreed to it in ' +
       'this conversation. Give it a git copy made as isolated_guide says (a new branch, no remote), NEVER the real project ' +
-      'folder. `task` is the whole agreement: it cannot see this conversation. One at a time per server. Returns its id; then ' +
+      'folder. `task` is the whole agreement: it cannot see this conversation. The owner\u2019s limit says how many may run at once. Returns its id; then ' +
       'follow it with isolated_watch until it ends.',
     inputSchema: {
       type: 'object',
       properties: {
         folder: { type: 'string', description: 'The git copy it may change (absolute path).' },
         task: { type: 'string', description: 'What to do, what done looks like, what it may change, how it is checked, how to commit.' },
-        minutes: { type: 'integer', minimum: 1, maximum: 240, description: 'Time limit in minutes (the server uses 30 when absent).' },
+        minutes: { type: 'integer', minimum: 1, maximum: 240, description: 'Time limit in minutes (30 when absent).' },
         read: { type: 'array', items: { type: 'string' }, description: 'Folders it may only read.' },
       },
       required: ['folder', 'task'],
@@ -133,7 +136,9 @@ const toolFailed = () => ({
 })
 
 // This load's own values: a reload starts them over (what lasts is in $.state).
-/** The server command, from the `command` option. */
+/** The `command` option, when it names another command than the mod's own. */
+let option = ''
+/** The command that is run: set by `useCmd` before anything runs it. */
 let cmd = ''
 /** The `watch` children running in this load, by session id. */
 const followers = new Map<string, Follower>()
@@ -144,11 +149,15 @@ let isOn = false
 /** The 30 s timer; one per load, however often session.start runs. */
 let timer: Timer | null = null
 
+/** The command to run: the option's, else the mod's own, found from the mod's folder. */
+function useCmd($: EngineInterface): string {
+  cmd = option || `${$.plugin.root}/bin/${OWN_COMMAND}`
+  return cmd
+}
+
 const couldNotRun = (err: unknown): string =>
-  cmd === ''
-    ? 'The plugin’s “command” option is empty: set it to the server command. Tell the owner; don’t retry.'
-    : `The isolated-session command “${cmd}” could not be run (${errText(err)}). It may not be installed here, ` +
-      'or the plugin’s “command” option names the wrong program. Tell the owner; don’t retry.'
+  `The isolated-session command “${cmd}” could not be run (${errText(err)}). Python 3 may be missing, or the ` +
+  'plugin’s “command” option names the wrong program. Tell the owner; don’t retry.'
 
 const timedOut = (ms: number): string =>
   `The isolated-session command did not answer within ${Math.round(ms / 1000)} s. It may still have gone through: ` +
@@ -160,7 +169,7 @@ const stoppedWaiting = (err: unknown): string =>
 
 /** Runs `<cmd> isolated <args>` once: its output, or why not in words. Never retries. */
 async function call($: EngineInterface, args: string[], init: { stdin?: string; timeoutMs: number; env?: Record<string, string> }): Promise<Ran> {
-  if (cmd === '') return { ok: false, why: couldNotRun('') }
+  useCmd($)
   const t0 = await $.clock.now()
   let r
   try {
@@ -181,16 +190,21 @@ async function call($: EngineInterface, args: string[], init: { stdin?: string; 
   }
 }
 
-/** Whether a shell command runs the configured command's `isolated run`, `tell` or `stop`, by any path to it. */
+/**
+ * Whether a shell command runs the command's `isolated run`, `tell` or `stop` (or `setup`, or a new `limit`, which
+ * change what a start may do), by the configured command's name or the mod's own, and any path to it.
+ */
 function runsActing(command: string): boolean {
-  if (cmd === '') return false
-  const name = cmd.split('/').pop() ?? cmd
+  const names = [...new Set([cmd.split('/').pop() ?? cmd, OWN_COMMAND])].map(escapeRe).join('|')
   // A line continued with a backslash is one command to the shell.
   const line = command.replace(/\\\r?\n/g, ' ')
-  return new RegExp(`(?:^|[\\s;&|()\`'"/])${escapeRe(name)}['"]?\\s+isolated\\s+(?:run|tell|stop)\\b`).test(line)
+  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)`
+  return new RegExp(
+    `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:isolated\\s+(?:run\\b|tell\\b|stop\\b|${settings})|${settings})`,
+  ).test(line)
 }
 
-/** The session's name for itself, which the server keeps as a label beside a start; none where it can't be had. */
+/** The session's name for itself, which a command may keep as a label beside a start; none where it can't be had. */
 async function labelEnv($: EngineInterface): Promise<Record<string, string>> {
   try {
     const env = await $.process.hookEnv()
@@ -200,7 +214,7 @@ async function labelEnv($: EngineInterface): Promise<Record<string, string>> {
   }
 }
 
-/** A key's shape as the server makes it: `<file>:<n>`, or `<file>:<n>:report` (types/index.d.ts says what is assumed). */
+/** A key's shape as the command makes it: `<file>:<n>`, or `<file>:<n>:report` (types/index.d.ts says what is assumed). */
 const KEY_SHAPE = /^(.+):(\d+)(:report)?$/
 
 function emptyKeys(from: number): IsoKeys {
@@ -369,16 +383,12 @@ async function absorb($: EngineInterface, id: string, raws: string[], pass: Pass
 }
 
 /**
- * Follows [id] with `watch --json` until it ends, is lost, or another id is followed. The server replays from the
+ * Follows [id] with `watch --json` until it ends, is lost, or another id is followed. The command replays from the
  * start each time; `absorb` skips the steps already taken.
  */
 async function follow($: EngineInterface, id: string): Promise<void> {
   if (followers.has(id)) return
-  if (cmd === '') {
-    await changeRun($, id, (r) => ({ ...r, lost: couldNotRun('') }))
-    return
-  }
-  const stream: Follower = $.process.spawn({ argv: [cmd, 'isolated', 'watch', id, '--json'] })
+  const stream: Follower = $.process.spawn({ argv: [useCmd($), 'isolated', 'watch', id, '--json'] })
   followers.set(id, stream)
   const pass: Pass = { steps: 0, sawEnded: false }
   let buf = ''
@@ -515,7 +525,8 @@ export const shellCheckFailed = () => ({
 const PERSON = new Set(['composer', 'bridge'])
 
 export const register: Register = (on, options) => {
-  cmd = typeof options.command === 'string' ? options.command.trim() : ''
+  option = typeof options.command === 'string' ? options.command.trim() : ''
+  cmd = option
 
   on('session.start', async ($, e, next) => {
     await $.tool.register({
@@ -610,10 +621,12 @@ export const register: Register = (on, options) => {
   on('tool.check', { tool: ['Bash', 'Monitor'] }, async ($, e, next) => {
     const verdict = await next(e)
     const command = (e.input as { command?: unknown } | null)?.command
-    if (verdict.decision === 'deny' || typeof command !== 'string' || !runsActing(command)) return verdict
+    if (verdict.decision === 'deny' || typeof command !== 'string') return verdict
+    useCmd($)
+    if (!runsActing(command)) return verdict
     return {
       decision: 'ask' as const,
-      reason: 'This runs an isolated session\u2019s start, message or stop: the owner says yes each time (the isolated_* tools are the way).',
+      reason: 'This runs an isolated session\u2019s start, message or stop, or changes what a start may do: the owner says yes each time (the isolated_* tools are the way).',
     }
   }).catch(shellCheckFailed)
 
@@ -702,7 +715,7 @@ export const register: Register = (on, options) => {
     const id = typeof e.id === 'string' ? e.id.trim() : ''
     const message = typeof e.message === 'string' ? e.message : ''
     if (id === '' || message.trim() === '') return { deny: 'isolated_tell needs an id and a message.' }
-    // The command tries for up to 60 s while the session or the server starts, then waits up to 60 s for the answer.
+    // A command may try for a while as the session starts, then wait for the answer.
     const r = await call($, ['tell', id], { stdin: message, timeoutMs: 150_000 })
     return r.ok ? textResult(r.stdout.trim() || 'Sent.') : { deny: r.why }
   }).catch(toolFailed)

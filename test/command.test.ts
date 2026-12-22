@@ -49,3 +49,16 @@ test('/isolated with a missing command says so', MISSING, async ($, on) => {
   expect((await $.command.run(typed('status'))).text).toContain('could not be run')
   expect((await $.command.run(typed(`stop ${ID}`))).text).toContain('could not be run')
 })
+
+test('with no command option, the mod\u2019s own bin/isolated-sessions is run', { options: {} }, async ($, on) => {
+  engine(on)
+  const argvs: (readonly string[])[] = []
+  on('process.run', (_$, e) => {
+    argvs.push(e.argv)
+    return { value: { exitCode: 0, stdout: 'ok\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  mock.clock(on)
+  await $.command.run(typed('status'))
+  expect(argvs[0]?.[0]?.endsWith('/bin/isolated-sessions')).toBe(true)
+  expect(argvs[0]?.slice(1)).toEqual(['isolated', 'status'])
+})

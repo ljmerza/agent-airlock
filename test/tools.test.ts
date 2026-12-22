@@ -72,7 +72,7 @@ test('isolated_start where the pane is refused still reports the start', OPTIONS
   expect(said(r)).toContain('/isolated watch')
 })
 
-test('isolated_start refused by the server: its words, no pane, no retry', OPTIONS, async ($, on) => {
+test('isolated_start refused by the command: its words, no pane, no retry', OPTIONS, async ($, on) => {
   const got = engine(on)
   const calls = installFake(on, { state: 'busy' })
   mock.clock(on)
@@ -87,15 +87,15 @@ test('isolated_start while isolated sessions are off', OPTIONS, async ($, on) =>
   engine(on)
   installFake(on, { state: 'off' })
   mock.clock(on)
-  expect((await run($, 'isolated_start', { folder: '/tmp/copy', task: 'x' })).deny).toContain('Isolated sessions are off on this server')
+  expect((await run($, 'isolated_start', { folder: '/tmp/copy', task: 'x' })).deny).toContain('Isolated sessions are off on this machine')
 })
 
-test('a daemon that is down is not "the server refused"', OPTIONS, async ($, on) => {
+test('Docker being down is not "the command is missing"', OPTIONS, async ($, on) => {
   engine(on)
   installFake(on, { state: 'down' })
   mock.clock(on)
   const r = (await run($, 'isolated_stop', { id: ID })).deny ?? ''
-  expect(r).toContain('The daemon isn’t answering')
+  expect(r).toContain('Docker isn’t answering')
   expect(r).not.toContain('refused')
 })
 

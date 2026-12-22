@@ -143,3 +143,33 @@ test('a Monitor command that runs the command\u2019s run, tell or stop is an ask
   const reads = await $.tool.check({ tool: 'Monitor', input: { description: 'x', timeout_ms: 1000, command: `fake-cmd isolated watch ${ID}` }, ...CALL })
   expect(reads.decision).toBe('allow')
 })
+
+test('the mod\u2019s own command, by name or path, is asked about like the configured one', { options: {} }, async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  const check = async (command: string) => (await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })).decision
+  for (const command of [
+    `isolated-sessions isolated run --folder /tmp/copy x`,
+    `/home/me/mods/isolated-sessions/bin/isolated-sessions isolated stop ${ID}`,
+    `"/home/me/my mods/bin/isolated-sessions" isolated tell ${ID} hi`,
+    `python3 ./bin/isolated-sessions isolated run --folder /tmp/copy x`,
+    'isolated-sessions setup',
+    'isolated-sessions isolated setup --update',
+    'isolated-sessions limit unlimited',
+    'isolated-sessions isolated limit 10',
+  ]) {
+    expect(await check(command), command).toBe('ask')
+  }
+  for (const command of ['isolated-sessions isolated status', 'isolated-sessions limit', `isolated-sessions isolated watch ${ID}`, 'ls bin/isolated-sessions']) {
+    expect(await check(command), command).toBe('allow')
+  }
+})
+
+test('with another command configured, the mod\u2019s own is still asked about', OPTIONS, async ($, on) => {
+  engine(on)
+  mock.clock(on)
+  on('tool.check', () => ({ decision: 'allow' as const }))
+  const verdict = await $.tool.check({ tool: 'Bash', input: { command: 'isolated-sessions isolated run --folder /tmp/x y' }, ...CALL })
+  expect(verdict.decision).toBe('ask')
+})

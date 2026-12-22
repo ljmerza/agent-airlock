@@ -8,13 +8,13 @@ export type Taken = {
   /** The line to show; absent for a line that shows nothing (a blank one). */
   line?: Omit<IsoLine, 'n'>
   /**
-   * Which kind of line it is for following: `step` is one of the server's steps (asked, says, tool, failed, problem,
-   * report), which the server lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
+   * Which kind of line it is for following: `step` is one of the session's steps (asked, says, tool, failed, problem,
+   * report), which the command lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
    * never counted as a step); `started`, `waiting`, `ended` and `checks` are the command's own lines about the session;
    * `note` is a line that is no JSON.
    */
   role?: 'started' | 'step' | 'other' | 'waiting' | 'ended' | 'checks' | 'note'
-  /** The server's own key for a step (or a line of another kind), when the command prints one. */
+  /** The command's own key for a step (or a line of another kind), when the command prints one. */
   key?: string
   /** The time `watch` gave the line, in ms; 0 when it gave none. */
   time?: number
@@ -41,7 +41,7 @@ export function hourMinute(time: number): string {
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
-/** The kinds of step the server lists; any other kind is shown but not counted. */
+/** The kinds of step the command lists; any other kind is shown but not counted. */
 const STEP_KINDS = new Set(['asked', 'says', 'tool', 'failed', 'problem', 'report'])
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -49,7 +49,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** What `watch` says it waits for, by its `for`. */
 const WAITING: Record<string, string> = {
   message: 'its turn is done: tell it something, or stop it',
-  answer: 'it has a question that only an app can answer',
+  answer: 'it has a question that can’t be answered from here',
 }
 
 /** One line of `watch --json` output. */
@@ -93,7 +93,7 @@ export function takeLine(raw: string): Taken {
           const detail = str(one.detail)
           return `${i + 1}. ${tick}${str(one.caption)}${detail ? ` (${detail})` : ''}`
         })
-        more.push('answer with isolated_tell and the number of a choice, or in an app')
+        more.push('answer with isolated_tell and the number of a choice')
         return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey }
       }
       return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, role: 'waiting', waitingKey }
@@ -142,7 +142,7 @@ export function exitMeaning(code: number | null, signal: string | null): { isEnd
     case 11:
       return { isEnded: true, how: 'its time was up: the work may be half done' }
     case 12:
-      return { isEnded: true, how: 'the server ended it: the ended line says why' }
+      return { isEnded: true, how: 'it ended without being stopped: the ended line says why' }
     default:
       return { isEnded: false, how: signal ? `following it stopped (${signal})` : `following it stopped (exit ${code ?? 'unknown'})` }
   }

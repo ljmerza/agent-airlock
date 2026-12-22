@@ -52,7 +52,7 @@ test('a question with numbered choices comes with its choices and how to answer'
 for (const [code, words] of [
   [0, 'the check of its folder found nothing'],
   [11, 'its time was up'],
-  [12, 'the server ended it'],
+  [12, 'it ended without being stopped'],
 ] as const) {
   test(`watch exit ${code} after an ended line is said in words`, OPTIONS, async ($, on) => {
     engine(on)
@@ -78,7 +78,7 @@ test('followed again while it still waits: the waiting line and its report show 
   const first = said(await moving(clock, run($, 'isolated_watch', { id: ID })))
   expect(count(first, 'waiting ')).toBe(1)
   expect(count(first, 'report  ')).toBe(1)
-  // The server replays it all from the start, the waiting line with a new time.
+  // The command replays it all from the start, the waiting line with a new time.
   const second = said(await moving(clock, run($, 'isolated_watch', { id: ID })))
   expect(watchCalls(calls)).toHaveLength(2)
   expect(second).toContain('Nothing new.')

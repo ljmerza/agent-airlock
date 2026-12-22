@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# A stand-in for the server command's `isolated` subcommands, for trying the mod without starting a real isolated
+# A stand-in for the command's `isolated` subcommands, for trying the mod without starting a real isolated
 # session: set the plugin's `command` option to this file's absolute path. It prints what the real command prints
 # (the same shapes, words and exit codes) and starts nothing.
 #
 #   FAKE_ISO_STATE       on (default) | off | busy | command-off   what `status`, `guide` and `run` act as
-#   FAKE_ISO_WATCH_EXIT  how watch ends (default 0, a clean end): 10 found something, 11 time limit, 12 ended by the
-#                        server, 1 lost while it waits, `waiting` exit 0 while it waits (as on a broken pipe)
+#   FAKE_ISO_WATCH_EXIT  how watch ends (default 0, a clean end): 10 found something, 11 time limit, 12 ended without
+#                        a stop, 1 lost while it waits, `waiting` exit 0 while it waits (as on a broken pipe)
 #   FAKE_ISO_MENU        set: it waits on a question with numbered choices instead of for a message
 #   FAKE_ISO_LOG         a file each call's argv and stdin are appended to, when set
 #
@@ -45,7 +45,7 @@ status)
 guide)
   case "$STATE" in
   off) echo "A start won’t go now. Only the owner can change that, so tell them what’s missing, and don’t look for a way round it:"
-       echo "- Isolated sessions are off on this server." ;;
+       echo "- Isolated sessions are off on this machine." ;;
   busy) echo "A start won’t go now. One already runs, and there’s only one at a time: $ID, in $FOLDER." ;;
   *) echo "A start would go now." ;;
   esac
@@ -69,8 +69,8 @@ run)
   log "stdin: $task"
   if [ -z "$folder" ]; then echo "fake-cmd isolated run: run needs one --folder" >&2; exit 2; fi
   case "$STATE" in
-  off) echo "fake-cmd: Isolated sessions are off on this server. Turn them on with fake-cmd isolated on." >&2; exit 1 ;;
-  command-off) echo "fake-cmd: Starting isolated sessions from the server’s own command is off." >&2; exit 1 ;;
+  off) echo "fake-cmd: Isolated sessions are off on this machine. Run fake-cmd setup." >&2; exit 1 ;;
+  command-off) echo "fake-cmd: Starting isolated sessions from this command is off." >&2; exit 1 ;;
   busy) echo "fake-cmd: One isolated session at a time from this command: $ID still runs. Stop it first, or wait for its end." >&2; exit 1 ;;
   esac
   if [ $json = 1 ]; then
@@ -102,13 +102,13 @@ watch)
     fi
     echo "$report"
     if [ "$code" = waiting ]; then exit 0; fi
-    echo "fake-cmd: The daemon isn’t answering on 127.0.0.1:1." >&2
+    echo "fake-cmd: Docker isn’t answering." >&2
     exit 1
   fi
   echo "$report"
   cause=closed why="it was closed"
   [ "$code" = 11 ] && cause=time_limit why="stopped at its time limit"
-  [ "$code" = 12 ] && cause=server_restarted why="ended with the server"
+  [ "$code" = 12 ] && cause=container_ended why="its container ended"
   echo "{\"step\":\"ended\",\"time\":$((T + 6000)),\"cause\":\"$cause\",\"why\":\"$why\"}"
   if [ "$code" = 10 ]; then
     echo "{\"step\":\"checks\",\"time\":$((T + 6000)),\"found\":[\"look at .github/workflows/ci.yml (changed)\"],\"checks\":[{}]}"

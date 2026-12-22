@@ -1,14 +1,14 @@
 {
   "name": "isolated-sessions",
   "version": "0.1.0",
-  "description": "Start, follow, message and stop an isolated session through the server's own command.",
+  "description": "Run a separate Claude Code in a Docker container on one folder: start it, follow it, message it, stop it.",
   "types": "./types/index.d.ts",
   "userConfig": {
     "command": {
       "type": "string",
       "title": "Isolated-session command",
-      "description": "The server command that runs isolated sessions (its `isolated` subcommands). A name on the PATH or an absolute path.",
-      "default": "hypernova"
+      "description": "Empty uses the mod's own bin/isolated-sessions. Otherwise another command with the same `isolated` words: a name on the PATH or an absolute path.",
+      "default": ""
     }
   }
 }

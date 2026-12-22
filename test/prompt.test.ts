@@ -27,7 +27,7 @@ test('while isolated sessions and starting from this command are on, a short sec
   expect(own.text.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(80)
 })
 
-test('a busy server still counts as on', OPTIONS, async ($, on) => {
+test('one already running still counts as on', OPTIONS, async ($, on) => {
   expect((await sections($, on, 'busy')).map((s) => s.id)).toContain('isolated-sessions:tools')
 })
 

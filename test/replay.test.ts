@@ -28,7 +28,7 @@ test('with step keys, a replay whose steps moved (a helper\u2019s step slotted i
 
 test('without keys, a replay that doesn\u2019t line up where it left off says the replay may be off', OPTIONS, async ($, on) => {
   engine(on)
-  // The server rebuilt its reader and re-timed a step: the step at the place it left off is not the same.
+  // The command rebuilt its reader and re-timed a step: the step at the place it left off is not the same.
   const moved: Step[] = [STEPS[0]!, { ...STEPS[1]!, time: T + 2500 }, ...STEPS.slice(2)]
   installFake(on, { watches: [{ steps: STEPS.slice(0, 2), exit: 1 }, { steps: moved, exit: 1 }] })
   const clock = mock.clock(on)
@@ -75,7 +75,7 @@ test('a line that is no JSON is shown once, and doesn\u2019t count as a step', O
 
 test('a kind the mod doesn\u2019t know is shown but not counted as a step', OPTIONS, async ($, on) => {
   engine(on)
-  // A newer server shows a `thinking` line live that its replay leaves out.
+  // A newer command shows a `thinking` line live that its replay leaves out.
   const live: Step[] = [STEPS[0]!, { step: 'thinking', time: T + 1100, content: 'hmm' }, STEPS[1]!]
   installFake(on, { watches: [{ steps: live, exit: 1 }, { steps: STEPS, exit: 0 }] })
   const clock = mock.clock(on)

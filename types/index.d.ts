@@ -25,7 +25,7 @@ export type IsoRun = {
   id: string
   folder: string
   reads: string[]
-  /** When the server stops it at the latest, ms since the epoch; null while unknown. */
+  /** When it is stopped at the latest, ms since the epoch; null while unknown. */
   endBy: number | null
   /** The last lines taken (at most 200). */
   lines: IsoLine[]
@@ -34,7 +34,7 @@ export type IsoRun = {
   /** The `n` up to which isolated_watch has handed lines to the model. */
   readUpTo: number
   /**
-   * How many of the server's steps were taken. Its step list is append-only and `watch` replays it from the start
+   * How many of the session's steps were taken. Its step list is append-only and `watch` replays it from the start
    * in order each time, so a replay skips that many.
    */
   steps: number
@@ -59,7 +59,7 @@ export type IsoRun = {
 }
 
 /**
- * The step keys taken, kept small. What it assumes of the server's keys (iso/command-steps.ts): a step's key is
+ * The step keys taken, kept small. What it assumes of the command's keys: a step's key is
  * `<transcript file>:<n>`, its number counting up from 0 within that file, each once, so a key is taken when its number
  * is above the highest taken for its file; a report's key is `<file>:<n>:report`, `<n>` its `says` step's number, kept as
  * a list. Any other key goes into a plain list of the last 2000.
