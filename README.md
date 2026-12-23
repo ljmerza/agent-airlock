@@ -286,7 +286,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 - **Time:** 30 minutes unless said, at most 240. The agent is warned 10 minutes before (a third of the time, under 30
   minutes). At the end what it left uncommitted is kept as a patch. A root process in the container ends it 2 minutes
   after its time, and Docker's health check does 30 seconds after that. [Its end, and more time](#its-end-and-more-time) says the rest.
-- **End check:** hooks, `.claude` settings, skills, commands and agents, `.mcp.json`, `.envrc`, git config and hooks,
+- **End check:** a folder made to look like a git repository (it loses its `HEAD`), hooks, `.claude` settings, skills, commands and agents, `.mcp.json`, `.envrc`, git config and hooks,
   editor tasks and the like that are new or changed are moved aside and the originals put back. Compose files,
   Dockerfiles, services, workflows, `bin/*` and CLAUDE.md are reported.
 

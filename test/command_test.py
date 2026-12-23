@@ -1212,6 +1212,81 @@ class Recorded(Case):
         self.assertNotIn("PRIVATE", self.watch("--json", code=12).stdout)
 
 
+class RepositoryLike(unittest.TestCase):
+    """The end check with the real git: a folder git takes for a repository, though it isn't called .git."""
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader("airlock_command", COMMAND)
+        self.m = importlib.util.module_from_spec(importlib.util.spec_from_loader("airlock_command", loader))
+        loader.exec_module(self.m)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="airlock-repo-"))
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.folder = os.path.join(self.tmp, "proj")
+        os.makedirs(os.path.join(self.folder, "docs", "own"))
+        self.put("docs/own/config", "the project's\n")
+        self.ran = os.path.join(self.tmp, "ran")
+        self.program = os.path.join(self.tmp, "program.sh")
+        with open(self.program, "w") as f:
+            f.write("#!/bin/sh\ntouch %s\n" % self.ran)
+        os.chmod(self.program, 0o755)
+
+    def put(self, rel, data):
+        path = os.path.join(self.folder, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(data)
+
+    def like(self, rel):
+        for d in ("objects", "refs/heads"):
+            os.makedirs(os.path.join(self.folder, rel, d))
+        self.put(rel + "/HEAD", "ref: refs/heads/main\n")
+        if not os.path.exists(os.path.join(self.folder, rel, "config")):
+            self.put(rel + "/config", '[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = ..\n\tfsmonitor = "%s"\n' % self.program)
+
+    def ask_git(self, rel):
+        subprocess.run(["git", "-C", os.path.join(self.folder, rel), "status"], capture_output=True,
+                       env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"})
+
+    def check(self):
+        return self.m.end_check(self.folder, os.path.join(self.tmp, "snap"), os.path.join(self.tmp, "aside"), os.path.join(self.tmp, "journal"))
+
+    def test_a_new_one_loses_its_head_and_git_runs_nothing(self):
+        self.like("control")
+        self.ask_git("control")
+        self.assertTrue(os.path.exists(self.ran), "the trick works where nothing is checked")
+        os.unlink(self.ran)
+        shutil.rmtree(os.path.join(self.folder, "control"))
+        self.m.snapshot(self.folder, os.path.join(self.tmp, "snap"))
+        self.like("docs/example")
+        self.like("docs/own")
+        self.put("docs/shared/HEAD", "ref: refs/heads/main\n")
+        self.put("docs/shared/commondir", "../example\n")
+        found = "\n".join(self.check())
+        for rel in ("docs/example", "docs/own", "docs/shared"):
+            self.assertIn("set aside %s/HEAD (new" % rel, found)
+            self.ask_git(rel)
+        self.assertFalse(os.path.exists(self.ran), "git ran nothing of the session's")
+        with open(os.path.join(self.folder, "docs/own/config")) as f:
+            self.assertEqual(f.read(), "the project's\n", "the project's own file stays")
+
+    def test_one_that_was_there_keeps_its_config(self):
+        bare = os.path.join(self.folder, "fixtures", "repo")
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True, env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"})
+        with open(bare + "/config") as f:
+            config = f.read()
+        self.m.snapshot(self.folder, os.path.join(self.tmp, "snap"))
+        self.put("fixtures/repo/config", config + "\tfsmonitor = sh\n")
+        self.put("fixtures/repo/hooks/post-update", "#!/bin/sh\n")
+        found = "\n".join(self.check())
+        self.assertIn("set aside fixtures/repo/config (changed)", found)
+        self.assertIn("set aside fixtures/repo/hooks/post-update (new)", found)
+        self.assertTrue(os.path.exists(bare + "/HEAD"))
+        with open(bare + "/config") as f:
+            self.assertEqual(f.read(), config)
+
+
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""
 

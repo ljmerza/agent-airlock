@@ -878,6 +878,26 @@ def walk(root):
     return found, False
 
 
+OF_A_REPOSITORY = re.compile(r"^(config|config\.worktree|commondir|info/attributes|hooks/.+)$", re.I)
+
+
+def repositories(entries):
+    """The folders git takes for a repository without a `.git`: HEAD with objects and refs, or with a commondir, in it. Their
+    config and hooks run something when the owner, a prompt or an editor asks git about that folder."""
+    names = {}
+    for rel, _ in entries:
+        at, _, name = rel.rpartition("/")
+        if name.lower() in ("head", "objects", "refs", "commondir") and not re.search(r"(^|/)\.git(/|$)", at, re.I):
+            names.setdefault(at, set()).add(name.lower())
+    return {d for d, has in names.items() if "head" in has and ({"objects", "refs"} <= has or "commondir" in has)}
+
+
+def in_repository(rel, repos):
+    if rel.endswith(".sample"):
+        return False
+    return any((not d or rel.startswith(d + "/")) and OF_A_REPOSITORY.match(rel[len(d) + 1:] if d else rel) for d in repos)
+
+
 def runs_by_itself(rel, st):
     if stat.S_ISDIR(st.st_mode) or rel.endswith(".sample"):
         return False
@@ -913,12 +933,14 @@ def copy_entry(src, dst):
 
 def snapshot(folder, into):
     os.makedirs(os.path.join(into, "files"), exist_ok=True)
-    snap = {"files": {}, "watched": {}}
-    for rel, st in walk(folder)[0]:
+    entries = walk(folder)[0]
+    repos = repositories(entries)
+    snap = {"files": {}, "watched": {}, "repos": sorted(repos)}
+    for rel, st in entries:
         if stat.S_ISDIR(st.st_mode):
             continue
         path = os.path.join(folder, rel)
-        if runs_by_itself(rel, st):
+        if runs_by_itself(rel, st) or in_repository(rel, repos):
             snap["files"][rel] = mark_of(path, st)
             copy_entry(path, os.path.join(into, "files", rel))
         elif any(r.search(rel) for r in WATCHED):
@@ -974,6 +996,9 @@ def end_check(folder, snap_dir, quarantine, journal):
     if cut:
         say("the folder was too big to check whole")
     watched_now = {}
+    # A folder the session made into a repository stops being one without its HEAD: the rest in it may be the project's own.
+    repos = set(snap.get("repos") or [])
+    made = repositories(entries) - repos
     for rel, st in entries:
         path = os.path.join(folder, rel)
         if not os.path.lexists(path):
@@ -989,7 +1014,9 @@ def end_check(folder, snap_dir, quarantine, journal):
                     say("look at %s (a link leading outside)" % rel)
             elif not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
                 say("look at %s (not an ordinary file)" % rel)
-            if runs_by_itself(rel, st):
+            if rel.rpartition("/")[2].lower() == "head" and rel.rpartition("/")[0] in made and not stat.S_ISDIR(st.st_mode):
+                aside(rel, "new: git would take that folder for a repository")
+            elif runs_by_itself(rel, st) or (not stat.S_ISDIR(st.st_mode) and in_repository(rel, repos)):
                 was = snap["files"].get(rel)
                 if was is None:
                     aside(rel, "new")
