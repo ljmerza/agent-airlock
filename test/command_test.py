@@ -514,6 +514,17 @@ class Packages(Case):
         for bad in (["fill"], ["fill", "a", "b"], ["drop"], ["empty", "x"]):
             self.cmd("packages", *bad, code=2)
 
+    def test_what_a_fill_that_was_cut_off_left_goes_later(self):
+        for n, age in (("1", 3600), ("2", 60)):
+            ref = n * 8 + "-2222-3333-4444-555555555555"
+            os.mkdir(self.run_dir(ref))
+            net = "agent-airlock-%s-net" % ref.replace("-", "")[:20]
+            subprocess.run(["docker", "network", "create", "--internal", net], env=self.env, check=True)
+            os.utime(self.run_dir(ref), (time.time() - age,) * 2)
+        self.cmd("packages")
+        self.assertEqual(os.listdir(os.path.join(self.state, "runs")), ["22222222-2222-3333-4444-555555555555"])
+        self.assertEqual(self.left("n-*"), 1)
+
     def test_a_session_reads_it_and_is_told_how(self):
         self.write(self.fetched, "npm/" + self.good.hex(), "good")
         self.write(self.fetched, "pip/a-1-py3-none-any.whl", "wheel")
@@ -606,6 +617,11 @@ class Browser(Case):
         self.cmd("setup", "--browser", stdin=TOKEN + "\n")
         folder = self.copy()
         self.write(folder, ".git/info/exclude", "mine")
+        shutil.copytree(folder, folder + "-bare")
+        shutil.rmtree(folder + "-bare/.git/info")
+        bare = self.start(folder + "-bare", "x", "--browser")["ref"]
+        self.assertIn("dst=%s-bare/.git/info,readonly" % folder, " ".join(self.calls("run")[0]), "the session can't write it")
+        self.cmd("stop", bare)
         ref = self.start(folder, "x", "--browser", FAKE_AGENT="1")["ref"]
         self.said(ref, '"result"')
         self.assertEqual(self.read(os.path.join(folder, ".git/info/exclude")), "mine\n/airlock-pictures/\n")

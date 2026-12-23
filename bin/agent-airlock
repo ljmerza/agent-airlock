@@ -1518,6 +1518,8 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
         if len(set([folder] + reads)) != len(reads) + 1:
             raise Refused("A folder is given twice.")
         base = head_of(folder)
+        if how["browser"]:
+            leave_out_pictures(folder)  # before what is there is listed, and mounted read-only
         guards = [p for p in (os.path.join(folder, ".git", g) for g in ("config", "hooks", "info"))
                   if os.path.exists(p) and not os.path.islink(p)]
         now = int(time.time() * 1000)
@@ -1529,7 +1531,6 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
             r.update(network="sites", sites=approved(sites))
         if how["browser"]:
             r.update(browser=True, image=image_record("browser")["id"], doorImage=r["image"])
-            leave_out_pictures(folder)
         if how["clean"]:
             r["clean"] = True
         if made:
@@ -1663,6 +1664,18 @@ def fetch_args(r, facts, hosts, publics, door):
     return a + [r["image"], "fetch"]
 
 
+def sweep_fills():
+    """What a `packages fill` that was cut off left: its containers have ended by themselves long before this looks."""
+    for ref in os.listdir(state("runs")):
+        d = run_dir(ref)
+        with contextlib.suppress(OSError):
+            if SESSION_ID.match(ref) and not os.path.lexists(os.path.join(d, "run.json")) and \
+                    time.time() - os.lstat(d).st_mtime > FILL_MINUTES * 60 + HARD_GRACE + STARTING_MAX:
+                docker("rm", "-f", container_name(ref), timeout=60)
+                close_door(ref)
+                shutil.rmtree(d, ignore_errors=True)
+
+
 def fill(project):
     why = obstacles(needs_token=False)
     if why:
@@ -1716,6 +1729,8 @@ def fill(project):
 
 def cmd_packages(words):
     _, rest = parse(words, {})
+    with contextlib.suppress(Refused):
+        sweep_fills()
     if rest[:1] == ["fill"] and len(rest) == 2:
         return fill(os.path.realpath(rest[1]))
     if rest == ["empty"]:
