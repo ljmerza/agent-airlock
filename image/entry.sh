@@ -3,14 +3,14 @@
 # then run their program as the session's user with no capabilities and no_new_privs.
 #
 #   entry.sh session   Claude Code, under inside.py
-#   entry.sh door      the door beside it (door.py), which holds the sign-in and is the session's one way out
+#   entry.sh door      the door beside it (door.py), the session's one way out
 #
 # Env (from the command): ISO_UID, ISO_GID, ISO_HARD (seconds since the epoch), ISO_HOST_ADDRS, ISO_PUBLIC_ADDRS,
 # ISO_NET (the reach: internet, sites, none).
 #   session: ISO_CWD, ISO_FOLDERS, ISO_BASE, ISO_END, ISO_WARN, ISO_DOOR (address:port), ISO_CLEAN=1 (none of the folder's own instructions),
 #            ISO_SITES (the approved websites, in words for the agent)
 #   door:    ISO_DOOR_PORT, ISO_NET_GATEWAY, ISO_CLAUDE_ADDRS (with no internet: all it may reach)
-# The sign-in is never in the environment of either.
+# The sign-in is never in the environment here: inside.py reads it from a file, and the door never has it.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH

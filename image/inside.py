@@ -193,8 +193,8 @@ def run():
             return EXIT_STOP
         time.sleep(0.1)
     setup_home(folders)
-    with open(os.path.join(IN, "key"), encoding="ascii") as f:
-        key = f.read().strip()  # made up, for this session's door alone: the owner's sign-in is never in here
+    with open(os.path.join(IN, "token"), encoding="ascii") as f:
+        token = f.read().strip()
     door = os.environ["ISO_DOOR"]
     held = hold(door)
     events = Events(os.path.join(OUT, "events.jsonl"))
@@ -212,7 +212,7 @@ def run():
     for p in folders[1:]:
         args += ["--add-dir", p]
     errors = tempfile.TemporaryFile()
-    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=key, ANTHROPIC_BASE_URL="http://" + door, DISABLE_AUTOUPDATER="1",
+    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token, ANTHROPIC_BASE_URL="http://" + door, DISABLE_AUTOUPDATER="1",
                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NODE_USE_ENV_PROXY="1")
     for n, v in (("HTTPS_PROXY", "http://" + door), ("HTTP_PROXY", "http://" + door),
                  ("NO_PROXY", "localhost,127.0.0.1,::1," + door.split(":")[0])):
@@ -274,7 +274,7 @@ def run():
     kill_all(proc)
     errors.seek(0, os.SEEK_END)
     errors.seek(max(0, errors.tell() - 2000))
-    said = errors.read().decode("utf-8", "replace").replace(key, "[token]")
+    said = errors.read().decode("utf-8", "replace").replace(token, "[token]")
     take_patch(cwd, os.environ.get("ISO_BASE", ""), OUT)
     write_new(os.path.join(OUT, "end.json"), json.dumps({"code": code, "stderr": said}).encode())
     if held:

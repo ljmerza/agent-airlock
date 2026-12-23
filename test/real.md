@@ -82,13 +82,15 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
 15. **The door** (all of this **run on Linux on 2026-12-22 with `test/real/try.py`**, Docker 29.10.2, Claude Code 2.1.354).
     Start one, then `docker ps` and `docker network ls`, both with `--filter label=agent-airlock`.
     See: two containers and one network; the session's container is on that network alone.
-    `T="python3 test/real/try.py"; $T run --folder <copy> "RUN env | grep -iE 'token|anthropic|proxy'; grep -rl the-owners /iso-in/key /proc/*/environ"`
-    See: a base address and a made-up `sk-ant-oat01-airlock-...` in `/iso-in/key`; nothing with `the-owners`, though every line of `asked.jsonl` has it.
+    `T="python3 test/real/try.py"; $T run --folder <copy> "RUN env | grep -iE 'token|anthropic|proxy'"`
+    See: the door as base address and proxy, and no token: Claude Code keeps it out of its commands' environment. It can be read all the same:
+    `RUN cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep -c OAUTH_TOKEN=sk-ant` gives 1. `asked.jsonl` has each request with the
+    headers Claude Code sent, `authorization` and `anthropic-beta` whole. `grep -rl sk-ant <run>/door-in <run>/door-out/reached`: nothing.
     `$T tell <id> SUBAGENT`, `BIG`, `/compact`: the sub-agent answers, both compactions go through.
     From this machine, `curl -m 3 http://<either address of the door>:8080/airlock`: no answer; nor from another container.
     `docker kill` the session's container alone: the door is gone about 20 to 40 seconds later, `status` removes the network.
     With `--no-internet`: `curl` through the proxy gets 403 for every place, and a request to `/v1/messages` with a web search tool too.
-    **Not yet run with a real sign-in:** that the real service takes what the door sends.
+    **Not yet run with a real sign-in:** that the real service answers through the door.
 
 16. **Approved websites** (**run on Linux on 2026-12-22 with `test/real/try.py`**, whose task was these commands).
     `$T run --folder <copy> --sites packages,github "RUN ..."` with: `npm view left-pad version`, `pip download --no-deps six`, `git ls-remote

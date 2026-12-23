@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The command with real Docker and the image's real Claude Code, but no sign-in: Claude's service is a stand-in.
+"""The command with real Docker and the image's real Claude Code, but a made-up sign-in: Claude's service is a stand-in.
 
   XDG_STATE_HOME=<throwaway> python3 test/real/try.py setup | run ... | watch <id> | stop <id> | ...
 
 The words are the command's own. Two things differ, in the door's container alone: test/real/door.py runs in place of the
 image's door.py (which it loads), and test/stand-ins/service.py answers there on loopback as Claude's service. `setup`
-stores a made-up token. What the stand-in was asked is in <run>/door-out/asked.jsonl. See test/real.md."""
+stores the made-up token. What the stand-in was asked is in <run>/door-out/asked.jsonl. See test/real.md."""
 import importlib.machinery
 import importlib.util
 import io

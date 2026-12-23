@@ -148,18 +148,28 @@ only: not which page, and nothing of what was said. It is kept with the session 
 
 ## The door
 
-A second small container for each session, from the same image. It holds your sign-in; the session never gets it, nor any file or
-variable with it. The session's own container is on a Docker network of its own (`--internal`) with only the door on it, and has no other
-way out. The door answers two things:
+A second small container for each session, from the same image, and the session's one way out: its own container is on a Docker network
+of its own (`--internal`) with only the door on it. The door answers two things:
 
-- **Claude's service.** Only `POST /v1/messages` and its `count_tokens`. It drops the sign-in that came with a request (which must be the
-  made-up one this session was given), puts yours on, passes the headers it knows and streams the answer. Claude Code inside is pointed at
-  it with `ANTHROPIC_BASE_URL`.
+- **Claude's service.** Only `POST /v1/messages` and its `count_tokens`; Claude Code inside is pointed at the door with
+  `ANTHROPIC_BASE_URL`. The door passes a request on as it came, or refuses it: every header and the body are untouched, and so is the
+  answer. (`Host` and `Connection`, which are about each connection and not the request, are the door's own.) It has no sign-in, adds
+  none, and keeps none of what passes; it counts requests and bytes.
 - **The web**, as a proxy (`HTTPS_PROXY`, `HTTP_PROXY`), as far as the session's reach goes. It looks a name up itself, and goes only to public addresses.
 
-So a session can use your Claude plan while it runs, but can't take your sign-in away with it. What it costs: **a tool that doesn't use the
-proxy variables can't connect**, and names can't be looked up directly. curl, git, npm, pip, cargo, go and most others do use them; Java
-and Maven need their own settings, and ssh, databases and anything on UDP don't work.
+**Your sign-in is in the session**, as Claude Code needs it there: the token of `claude setup-token`, handed over in a file that goes away once
+it is read. The session can read it (Claude Code leaves it out of its commands' environment, but a command can look into Claude Code's
+own process), and what it can do with it depends on its reach:
+
+- with the internet: use it anywhere the token is good for, and send it anywhere;
+- with approved websites: ask Claude through the door, and write it to any of those websites that takes what is sent;
+- with no internet: ask Claude through the door, and nothing else. It could still write the token into its folder, so look at what
+  comes back before you push it.
+
+What `watch` prints has the token blanked. If you think it got out, revoke it in your Claude account and run setup with a new one.
+
+What the door costs: **a tool that doesn't use the proxy variables can't connect**, and names can't be looked up directly. curl, git, npm, pip,
+cargo, go and most others do use them; Java and Maven need their own settings, and ssh, databases and anything on UDP don't work.
 
 The door goes when the session does; should nothing remove it, it ends by itself about half a minute after the session's container.
 
@@ -211,7 +221,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 - **Container:** all capabilities dropped but NET_ADMIN, NET_RAW, CHOWN, SETUID, SETGID and SETPCAP, which only the
   entry uses (Claude Code runs as your user id with none), no-new-privileges, read-only root, 8 GB, 1024 processes,
   4 CPUs, no Docker socket. It gives way: other containers get the processor and the disk first. The door is held the same way, with
-  512 MB and 2 CPUs and none of your folders. What Docker made is checked before your sign-in goes into the door.
+  512 MB and 2 CPUs and none of your folders. What Docker made is checked before the token goes in.
 - **Network:** only [the door](#the-door), and through it the internet (or [part of it, or none](#how-far-it-reaches-and-a-clean-start)). The door's own firewall refuses private,
   link-local, gateway and host addresses, the public address your network is reached at, and IPv6; the session's refuses all but the
   door. Each start proves it from inside: from the door, tries at those must be refused; from the session, tries at the internet, your
@@ -229,7 +239,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 ## What to know
 
 - A session has the internet unless you shut it off, and can read all it was given: with the internet, it can send that anywhere.
-- It can't read your sign-in, but it can use your plan through the door for as long as it runs.
+- A session can read its own sign-in token ([what it can do with it](#the-door)). Give it no task or files you don't trust together with the internet.
 - Each session takes one Docker network. Docker has room for about 30 of its default size; then a start says it couldn't make one.
 - A session stops on time by itself, but its container is removed and its folder is checked only by the next `watch`,
   `status`, `stop`, `tell` or `run`. **Don't use the copy before one of them said it ended.**
@@ -257,7 +267,7 @@ the `command` option to that script's absolute path. `FAKE_ISO_STATE` (`on`, `of
 The command's tests (`test/command_test.py`) use a stand-in `docker` and `claude` (`test/stand-ins`) and a throwaway
 home and state folder; the door's (`test/door_test.py`) a stand-in for Claude's service. Nothing in them signs in or uses Docker
 or the network. What only real Docker shows is in `test/real.md`; `test/real/try.py` runs the command there with the real Claude Code
-and no sign-in.
+and a made-up sign-in.
 
 To type-check, use the `tsconfig.json` from the header of the API's `claude-code.d.ts`, with its `include` naming that
 file and this folder's `hooks`, `types` and `test`. Once a session has loaded the mod, `tsc -p .` also works.

@@ -11,7 +11,6 @@ import ipaddress
 import json
 import os
 import re
-import secrets
 import shlex
 import shutil
 import signal
@@ -1015,7 +1014,7 @@ def finish(r, c):
             raise Refused("Docker couldn't remove the ended container: %s" % last_line(err))
     close_door(ref)
     r["reached"] = read_reached(os.path.join(d, "door-out", "reached"))
-    for n in ("key", "go"):
+    for n in ("token", "go"):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(d, "in", n))
     out = os.path.join(d, "out")
@@ -1265,9 +1264,9 @@ def mount_problems(args, c, networks):
     return problems
 
 
-def open_door(r, facts, hosts, publics, claudes, sign_in=True):
-    """Makes the session's network and its door, and gives the door the sign-in (unless there is to be none) once it
-    checked out. Returns (the door's address:port, this machine's address on that network)."""
+def open_door(r, facts, hosts, publics, claudes, service=True):
+    """Makes the session's network and its door, which opens once it checked out. [service]: whether it passes messages to
+    Claude. Returns (the door's address:port, this machine's address on that network)."""
     ref = r["ref"]
     d, name, net = run_dir(ref), door_name(ref), network_name(ref)
     code, _, err = docker("network", "create", "--internal", "--driver", "bridge", "--label", "agent-airlock=1",
@@ -1285,7 +1284,7 @@ def open_door(r, facts, hosts, publics, claudes, sign_in=True):
     os.mkdir(os.path.join(d, "door-in"), IN_MODE)
     os.chmod(os.path.join(d, "door-in"), IN_MODE)
     os.mkdir(os.path.join(d, "door-out"), 0o700)
-    store(os.path.join(d, "door-in", "door.json"), {"reach": reach_of(r), "service": sign_in, "sites": names_of(r.get("sites") or [])})
+    store(os.path.join(d, "door-in", "door.json"), {"reach": reach_of(r), "service": service, "sites": names_of(r.get("sites") or [])})
     store(os.path.join(d, "door-in", "resolv.conf"),
           b"nameserver 127.0.0.1\n" if claudes else b"nameserver 1.1.1.1\nnameserver 9.9.9.9\n", 0o644)
     args = door_args(r, facts, hosts, publics, claudes, gateway)
@@ -1303,17 +1302,8 @@ def open_door(r, facts, hosts, publics, claudes, sign_in=True):
     address = c["NetworkSettings"]["Networks"][net].get("IPAddress", "")
     if not IPV4.match(address):
         raise Refused("The session's door has no address.")
-    # Made up, and good at this door alone: it keeps anyone else on this machine from using it.
-    key = "sk-ant-oat01-airlock-%s" % secrets.token_urlsafe(48)
-    for p in ("in", "door-in"):
-        store(os.path.join(d, p, "key"), (key + "\n").encode())
-    if sign_in:
-        # Only a door that checked out gets it, by a file that goes away once it is read.
-        store(os.path.join(d, "door-in", "token"), (token() + "\n").encode())
     store(os.path.join(d, "door-in", "go"), b"go\n")
     opened = wait_file(os.path.join(d, "door-out", "open"), name, 30)
-    with contextlib.suppress(OSError):
-        os.unlink(os.path.join(d, "door-in", "token"))
     if opened != "ok":
         raise Refused("The session's door didn't open.")
     return "%s:%d" % (address, DOOR_PORT), gateway
@@ -1322,8 +1312,6 @@ def open_door(r, facts, hosts, publics, claudes, sign_in=True):
 def close_door(ref):
     """Removes the door and the network of a session whose container is gone. None there is no failure."""
     name, net = door_name(ref), network_name(ref)
-    with contextlib.suppress(OSError):
-        os.unlink(run_dir(ref, "door-in", "token"))
     docker("stop", "-t", "5", name, timeout=30)
     code, _, err = docker("rm", "-f", name, timeout=60)
     if code != 0 and not is_gone(err) and "already in progress" not in err:
@@ -1427,9 +1415,12 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
         problems = mount_problems(args, inspect(name) or {}, [network_name(ref)])
         if problems:
             raise Refused("The container wasn't as asked: %s." % "; ".join(problems))
+        # Only a container that checked out gets the token, by a file that goes away once it is read.
+        store(os.path.join(d, "in", "token"), (token() + "\n").encode())
         store(os.path.join(d, "in", "go"), b"go\n")
         if wait_file(os.path.join(d, "out", "started"), name, 60) != "ok":
             raise Refused("Claude Code didn't start in the container.")
+        os.unlink(os.path.join(d, "in", "token"))
     except BaseException:
         with contextlib.suppress(Exception):
             docker("rm", "-f", name, timeout=60)
@@ -1939,7 +1930,7 @@ GUIDE = """AGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION
 
 An isolated session is a separate Claude Code in a Docker container on this machine. It can change one folder, read
 the folders you add, and use the internet (unless you shut it off, step 4). Nothing in there asks for permission. It has none of your settings, MCP
-servers, memory or CLAUDE.md, and not the owner's sign-in. It reaches the internet through a proxy: tools that ignore
+servers, memory or CLAUDE.md. It has the owner's Claude sign-in, and can read it. It reaches the internet through a proxy: tools that ignore
 HTTPS_PROXY (Java and Maven without settings of their own, ssh, databases, anything on UDP) just fail in there. Use it for work that should run by itself, or that is risky on the real files. Start
 one only when the owner asked for it or agreed to it in this conversation.
 

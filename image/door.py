@@ -1,17 +1,17 @@
-"""The door: the one way out of an isolated session, in a container of its own beside it. It holds the owner's sign-in,
-which the session never gets, and answers two things on one port, to the session alone:
+"""The door: the one way out of an isolated session, in a container of its own beside it. It answers two things on one port,
+to the session alone:
 
-  - Claude's service: POST /v1/messages and its count_tokens. It drops the sign-in that came with a request (which must be
-    this session's made-up one), puts the owner's on, passes only headers it knows, and streams the answer.
+  - Claude's service: POST /v1/messages and its count_tokens. It passes a request on as it came, or refuses it; it changes
+    nothing in it, nor in the answer. The sign-in in it is the session's own business: the door has none, adds none, and neither
+    keeps nor writes down what passes.
   - the web, as a proxy (CONNECT, and plain http), as far as the session's reach goes: the internet, the websites the owner
     approved (by the name asked for and the name in the TLS opening, which must agree), or none.
 
 It runs with no capabilities and no packages. The firewall around it (firewall.sh) refuses the home network, this
 machine and link-local addresses whatever this program does. What it is told is in /iso-in, which the session never sees:
-door.json (its reach), key (the session's made-up sign-in), token (the owner's), go. What it writes in /iso-out, which the
-session never sees either: ready, open, and reached (one line for each host asked for: how often, how much, passed or refused).
+door.json (its reach), go. What it writes in /iso-out, which the session never sees either: ready, open, and reached (one line
+for each host asked for: how often, how much, passed or refused).
 """
-import hmac
 import http.client
 import ipaddress
 import json
@@ -27,7 +27,6 @@ import time
 IN, OUT = "/iso-in", "/iso-out"
 SERVICE = "api.anthropic.com"
 SERVICE_PORT = 443
-OAUTH_BETA = "oauth-2025-04-20"
 HEAD_MAX = 64 * 1024
 BODY_MAX = 64 * 1024 * 1024
 CONNECTIONS_MAX = 256
@@ -40,14 +39,8 @@ NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z
 IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
 TOKEN_CHARS = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
-# Of a request to Claude's service, and of its answer: what is passed on. Anything else is dropped.
-ASK_HEADERS = re.compile(r"^(accept|accept-encoding|content-type|user-agent|x-app|x-client-request-id|anthropic-version|"
-                         r"anthropic-beta|anthropic-dangerous-direct-browser-access|x-stainless-[a-z-]+|x-claude-code-[a-z-]+)$")
-ANSWER_HEADERS = re.compile(r"^(content-type|content-encoding|request-id|retry-after|retry-after-ms|x-should-retry|"
-                            r"anthropic-(?!organization)[a-z0-9-]+)$")
 # The tools that are run by Claude Code itself, or that only search the list of tools. Any other type is the service's own.
 OWN_TOOLS = re.compile(r"^(custom|(bash|text_editor|computer|memory|advisor)_\d{8}|tool_search_tool_(regex|bm25)(_\d{8})?)$")
-WEB_BETAS = re.compile(r"^(web-|code-execution|mcp-|files-api|skills-)")
 HOP = {"connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade", "host", "expect"}
 
 
@@ -60,6 +53,18 @@ class No(Exception):
 
 
 # ── What a request would have Claude's service do ──────────────────────────────────────────────
+
+def read_body(raw):
+    """The JSON of a request, only where it can be read in one way: what is looked at here must be what the service reads."""
+    def once(pairs):
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError("a key given twice")
+        return dict(pairs)
+
+    def no(text):
+        raise ValueError(text)
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=once, parse_constant=no)
+
 
 def web_asked(body):
     """Why this request would have Claude's service itself reach the web (or a machine of its own); None when it wouldn't.
@@ -131,7 +136,7 @@ class Line:
 
 
 def parse_head(raw):
-    """(method, target, [(name in small letters, value)])."""
+    """(method, target, [(name in small letters, value)]). Where the lines are needed as they came, they are in [raw]."""
     lines = raw.decode("latin-1").split("\r\n")
     first = lines[0].split(" ")
     if len(first) != 3 or not first[2].startswith("HTTP/1.") or not TOKEN_CHARS.match(first[0]):
@@ -321,10 +326,10 @@ def pour(a, b, count):
 
 
 class Door:
-    """[reach] is "internet", "sites" (only [sites]: names, or `*.name` for all below one) or "none". [token] is the owner's sign-in, [key] the session's made-up one."""
+    """[reach] is "internet", "sites" (only [sites]: names, or `*.name` for all below one) or "none". [service]: whether it passes messages to Claude at all."""
 
-    def __init__(self, reach, key, token, sites=()):
-        self.reach, self.key, self.token = reach, key, token
+    def __init__(self, reach, sites=(), service=True):
+        self.reach, self.is_service = reach, service
         self.sites = set(sites)
         self.ledger = Ledger()
         self.context = ssl.create_default_context()
@@ -342,7 +347,7 @@ class Door:
 
     def refuse_service(self, line, status, words):
         self.ledger.add(CLAUDE, refused=1)
-        kind = "authentication_error" if status == 401 else "permission_error" if status == 403 else "invalid_request_error"
+        kind = "permission_error" if status == 403 else "invalid_request_error"
         self.say(line, status, json.dumps({"type": "error", "error": {
             "type": kind, "message": "Agent Airlock's door: %s" % words}}), "application/json")
 
@@ -378,7 +383,7 @@ class Door:
             return True
         if method == "GET" and path == "/airlock/hold":
             return self.hold(line)
-        return self.service(line, method, path, query, headers)
+        return self.service(line, raw, method, path, query, headers)
 
     def hold(self, line):
         """The session's supervisor keeps this open as long as it lives."""
@@ -496,71 +501,57 @@ class Door:
 
     # Claude's service
 
-    def service(self, line, method, path, query, headers):
-        given = dict(headers)
-        sent_key = given.get("authorization", "")
-        sent_key = sent_key[7:] if sent_key[:7].lower() == "bearer " else given.get("x-api-key", "")
-        if not self.token or not hmac.compare_digest(sent_key.encode(), self.key.encode()):
-            self.refuse_service(line, 401, "not this session's sign-in")
-            return False
-        if method != "POST" or path not in ("/v1/messages", "/v1/messages/count_tokens") or query not in ("", "beta=true"):
+    def service(self, line, raw, method, path, query, headers):
+        """Passes a request to Claude's service on as it came, or refuses it. One on each line."""
+        if not self.is_service or method != "POST" or path not in ("/v1/messages", "/v1/messages/count_tokens") or query not in ("", "beta=true"):
             self.refuse_service(line, 403, "only messages to Claude pass here")
             return False
         n = body_length(headers)
-        if n > BODY_MAX or given.get("content-encoding", "identity") != "identity":
-            self.refuse_service(line, 413, "too long, or packed")
+        if n > BODY_MAX:
+            self.refuse_service(line, 413, "too long")
             return False
-        if "expect" in given:
+        if any(k == "expect" for k, _ in headers):
             line.sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
         body = line.body(n)
         if self.reach != "internet":
             try:
-                asked = json.loads(body)
-                why = web_asked(asked)
-                # Sent as it was read here: no two readings of one text (a key given twice, say).
-                body = json.dumps(asked, separators=(",", ":")).encode()
+                packed = [v for k, v in headers if k == "content-encoding" and v.lower() != "identity"]
+                why = "a packed body" if packed else web_asked(read_body(body))
             except (ValueError, RecursionError):
-                why = "a body that can't be read"
+                why = "a body that can't be read, or in more than one way"
             if why:
                 self.refuse_service(line, 403, "this session's reach doesn't let Claude's service go to the web for it (%s)" % why)
                 return False
-        out = {k: v for k, v in headers if ASK_HEADERS.match(k)}
-        betas = [b.strip() for b in ",".join(v for k, v in headers if k == "anthropic-beta").split(",") if b.strip()]
-        if self.reach != "internet":
-            betas = [b for b in betas if not WEB_BETAS.match(b)]
-        if OAUTH_BETA not in betas:
-            betas.append(OAUTH_BETA)
-        out.update({"anthropic-beta": ",".join(betas), "authorization": "Bearer " + self.token})
-        return self.pass_on(line, path + ("?" + query if query else ""), out, body)
+        self.pass_on(line, raw, body)
+        return False
 
-    def pass_on(self, line, target, headers, body):
-        c = http.client.HTTPSConnection(SERVICE, SERVICE_PORT, timeout=ANSWER_WAIT)
+    def pass_on(self, line, raw, body):
+        """The request's own lines and body, to Claude's service; its answer back, byte for byte. Only what belongs to each
+        connection and not to the request is this one's own: whom it is to (Host), and that it ends after one answer."""
+        lines = raw.split(b"\r\n")
+        own = re.compile(rb"^(host|connection|keep-alive|proxy-connection|expect)[ \t]*:", re.I)
+        head = [lines[0], b"Host: " + SERVICE.encode(), *(x for x in lines[1:] if not own.match(x)), b"Connection: close", b"", b""]
         try:
-            try:
-                s = open_public(SERVICE, SERVICE_PORT)
-                s.settimeout(ANSWER_WAIT)
-                c.sock = self.context.wrap_socket(s, server_hostname=SERVICE)
-                c.request("POST", target, body, headers)
-                r = c.getresponse()
-                self.ledger.add(CLAUDE, passed=1, sent=len(body))
-            except (No, OSError, http.client.HTTPException) as e:
-                self.ledger.add(CLAUDE, failed=1)
-                self.say(line, 502, json.dumps({"type": "error", "error": {
-                    "type": "api_error", "message": "Agent Airlock's door couldn't reach Claude: %s" % type(e).__name__}}), "application/json")
-                return False
-            head = ["HTTP/1.1 %d %s" % (r.status, http.client.responses.get(r.status, "Answer"))]
-            head += ["%s: %s" % (k, v) for k, v in r.getheaders() if ANSWER_HEADERS.match(k.lower())]
-            line.sock.sendall("\r\n".join(head + ["transfer-encoding: chunked", "", ""]).encode("latin-1"))
-            while True:
-                data = r.read1(65536)
-                if not data:
-                    break
-                line.sock.sendall(b"%x\r\n%s\r\n" % (len(data), data))
+            there = open_public(SERVICE, SERVICE_PORT)
+            there.settimeout(ANSWER_WAIT)
+            there = self.context.wrap_socket(there, server_hostname=SERVICE)
+            there.sendall(b"\r\n".join(head) + body)
+            data = there.recv(65536)
+            if not data:
+                raise OSError("no answer")
+        except (No, OSError) as e:
+            self.ledger.add(CLAUDE, failed=1)
+            self.say(line, 502, json.dumps({"type": "error", "error": {
+                "type": "api_error", "message": "Agent Airlock's door couldn't reach Claude: %s" % type(e).__name__}}), "application/json")
+            return
+        self.ledger.add(CLAUDE, passed=1, sent=len(body))
+        try:
+            while data:
+                line.sock.sendall(data)
                 self.ledger.add(CLAUDE, received=len(data))
-            line.sock.sendall(b"0\r\n\r\n")  # not sent when the answer broke off, so the session sees that it did
-            return True
+                data = there.recv(65536)
         finally:
-            c.close()
+            there.close()
 
     def run(self, server):
         while True:
@@ -593,8 +584,7 @@ def main(address, port):
     while not os.path.exists(os.path.join(IN, "go")):  # the command checks this container first
         time.sleep(0.05)
     told = json.loads(read("door.json"))
-    door = Door(told["reach"], read("key"), read("token") if told["service"] else "",
-                told.get("sites", ()))
+    door = Door(told["reach"], told.get("sites", ()), told["service"])
     server = socket.create_server((address, port), backlog=128)
 
     def stop(*_):

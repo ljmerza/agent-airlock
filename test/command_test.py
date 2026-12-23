@@ -213,11 +213,7 @@ class Container(Case):
         self.assertNotIn(TOKEN, everything)
         self.assertNotIn("SECRET-TASK", everything)
         self.assertNotIn("docker.sock", everything)
-        for folder in ("in", "out", "door-out"):
-            for f in glob.glob(os.path.join(d, folder, "**"), recursive=True):
-                if os.path.isfile(f):
-                    self.assertNotIn(TOKEN, self.read(f), "never where the session could look")
-        self.assertFalse(os.path.exists(os.path.join(d, "door-in", "token")), "the token's file goes once the door read it")
+        self.assertFalse(os.path.exists(os.path.join(d, "in", "token")), "the token's file goes away once it is read")
         self.assertEqual(self.read(os.path.join(d, "in", "inbox", "000001")), "SECRET-TASK")
 
     def test_every_flag_of_the_door(self):
@@ -241,10 +237,9 @@ class Container(Case):
         env = dict(v.split("=", 1) for v in of("-e"))
         self.assertEqual((env["ISO_NET"], env["ISO_DOOR_PORT"], env["ISO_NET_GATEWAY"]), ("internet", "8080", "172.30.0.1"))
         self.assertEqual((env["ISO_HOST_ADDRS"], env["ISO_PUBLIC_ADDRS"]), ("172.17.0.1,192.168.1.20", "203.0.113.7"))
-        key = self.read(os.path.join(d, "in", "key")).strip()
-        self.assertGreater(len(key), 60)
-        self.assertEqual(self.read(os.path.join(d, "door-in", "key")).strip(), key)
-        self.assertNotIn(key, json.dumps(self.calls()))
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "door-in"))), ["door.json", "go", "resolv.conf"], "no sign-in goes to the door")
+        for f in glob.glob(os.path.join(d, "door-*", "*")):
+            self.assertNotIn("sk-ant", self.read(f))
         self.assertEqual(a[-1], "door")
         self.assertEqual(self.calls("run")[0][-1], "session")
         self.assertEqual([c for c in self.calls("network") if c[1] == "connect"], [["network", "connect", of("--name")[0][:-5] + "-net", of("--name")[0]]])
@@ -909,9 +904,7 @@ class Whole(Case):
         ref = self.begin()
         self.said(ref, '"result"')
         claude = json.loads(self.read(os.path.join(self.tmp, "docker", "claude.json")))
-        key = self.read(self.run_dir(ref, "in", "key")).strip()
-        self.assertEqual(claude["token"], key, "a made-up one")
-        self.assertNotIn(TOKEN, json.dumps(claude))
+        self.assertEqual(claude["token"], TOKEN)
         env = claude["env"]
         self.assertEqual((env["ANTHROPIC_BASE_URL"], env["HTTPS_PROXY"], env["http_proxy"]), ("http://172.30.0.2:8080",) * 3)
         self.assertIn("172.30.0.2", env["NO_PROXY"])

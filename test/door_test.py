@@ -26,7 +26,7 @@ def module(name, *path):
 
 door = module("door", "image", "door.py")
 service = module("service", "test", "stand-ins", "service.py")
-KEY, TOKEN = "sk-ant-oat01-airlock-madeup", "sk-ant-oat01-the-owners"
+TOKEN = "sk-ant-oat01-the-sessions-own"
 ASK = {"model": "m", "max_tokens": 5, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
 
 
@@ -56,7 +56,7 @@ class DoorCase(unittest.TestCase):
         threading.Thread(target=target, args=args, daemon=True).start()
 
     def setUp(self):
-        self.door = door.Door(self.reach, KEY, TOKEN)
+        self.door = door.Door(self.reach)
         self.door.context = self.trust
         self.places = {(door.SERVICE, 443): self.upstream.server_address[1]}
         real = door.open_public
@@ -78,11 +78,11 @@ class DoorCase(unittest.TestCase):
         with open(service.LOG) as f:
             return [json.loads(x) for x in f]
 
-    def ask(self, body=ASK, path="/v1/messages?beta=true", method="POST", key=KEY, **headers):
+    def ask(self, body=ASK, path="/v1/messages?beta=true", method="POST", **headers):
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         self.addCleanup(c.close)
         data = body if isinstance(body, (bytes, str)) else json.dumps(body)
-        c.request(method, path, data, {"authorization": "Bearer " + key, "content-type": "application/json",
+        c.request(method, path, data, {"authorization": "Bearer " + TOKEN, "content-type": "application/json",
                                        **{k.replace("_", "-"): v for k, v in headers.items()}})
         r = c.getresponse()
         return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read().decode()
@@ -113,29 +113,51 @@ class DoorCase(unittest.TestCase):
 
 
 class Service(DoorCase):
-    def test_the_sign_in_is_swapped_and_only_known_headers_pass(self):
-        status, headers, text = self.ask(x_app="cli", x_secret="1", cookie="a=b", x_api_key="mine", anthropic_beta="one,two",
-                                         x_stainless_os="Linux", x_claude_code_agent_id="a1", x_forwarded_for="1.2.3.4")
-        self.assertEqual(status, 200)
-        self.assertIn('"text": "ok ', text)
-        self.assertIn("event: message_stop", text)
-        [got] = self.asked()
-        sent = {k.lower(): v for k, v in got["headers"].items()}
-        self.assertEqual(sent["authorization"], "Bearer " + TOKEN)
-        self.assertEqual(sent["host"], "api.anthropic.com")
-        self.assertEqual(sent["anthropic-beta"], "one,two,oauth-2025-04-20")
-        self.assertEqual((sent["x-app"], sent["x-stainless-os"], sent["x-claude-code-agent-id"]), ("cli", "Linux", "a1"))
-        self.assertFalse({"x-secret", "cookie", "x-api-key", "x-forwarded-for"} & set(sent))
-        self.assertIn("request-id", headers)
-        self.assertFalse({"set-cookie", "anthropic-organization-id"} & set(headers))
-        self.assertNotIn(TOKEN, text + json.dumps(headers))
+    def capture(self, answer):
+        """Claude's service as a server that keeps the bytes it got and sends [answer], as it is."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        got = []
 
-    def test_without_the_sessions_own_key_nothing_passes(self):
-        for key in ("", TOKEN, KEY + "x"):
-            self.assertEqual(self.ask(key=key)[0], 401)
+        def run():
+            s, _ = server.accept()
+            with self.server_tls.wrap_socket(s, server_side=True) as t:
+                data = b""
+                while b"\r\n\r\n" not in data or not data.endswith(b"}"):
+                    data += t.recv(65536)
+                got.append(data)
+                t.sendall(answer)
+        self.places[door.SERVICE, 443] = server.getsockname()[1]
+        self.serve(run)
+        return got
+
+    def test_a_request_and_its_answer_pass_byte_for_byte(self):
+        for reach in ("internet", "sites", "none"):
+            self.door.reach = reach
+            answer = (b"HTTP/1.1 200 OK\r\nDate: x\r\nSet-Cookie: a=b\r\nset-cookie: c=d\r\nAnthropic-Organization-Id: org\r\nX-New: 1\r\n"
+                      b"Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")
+            got = self.capture(answer)
+            body = b'{ "messages" : [],\n  "x": 1.0e2, "y": "\\u00e9\xc3\xa9" }'
+            lines = [b"Authorization: Bearer " + TOKEN.encode(), b"anthropic-beta: one,web-fetch-2025-09-10,oauth-2025-04-20", b"Anthropic-Beta:  two",
+                     b"X-New-Thing: \xe9", b"cookie: a=b", b"Accept-Encoding: gzip, br", b"Content-Length: %d" % len(body)]
+            first = b"POST /v1/messages?beta=true HTTP/1.1"
+            head = b"\r\n".join([first, b"Host: 172.30.0.2:8080", lines[0], b"Connection: keep-alive", *lines[1:], b"", b""])
+            self.assertEqual(self.raw(head + body).encode("latin-1"), answer)
+            # Only Host and Connection are the door's own: they are about this connection, not the request.
+            self.assertEqual(got[0], b"\r\n".join([first, b"Host: api.anthropic.com", *lines, b"Connection: close", b"", b""]) + body)
+
+    def test_it_has_no_sign_in_and_adds_none(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("POST", "/v1/messages", json.dumps(ASK))
+        c.getresponse().read()
+        c.close()
+        self.assertFalse({"authorization", "x-api-key", "anthropic-beta"} & {k.lower() for k in self.asked()[0]["headers"]})
+        self.assertNotIn("sk-ant", json.dumps(self.door.ledger.hosts))
+
+    def test_a_door_that_passes_no_messages(self):
+        self.door.is_service = False  # as for fetching packages
+        self.assertEqual(self.ask()[0], 403)
         self.assertEqual(self.asked(), [])
-        self.door.token = ""  # a door with no sign-in, as for fetching packages
-        self.assertEqual(self.ask()[0], 401)
 
     def test_only_messages_and_count_tokens(self):
         for method, path in (("GET", "/v1/messages"), ("POST", "/v1/messages/batches"), ("GET", "/v1/models"), ("POST", "/v1/files"),
@@ -146,14 +168,6 @@ class Service(DoorCase):
         for path in ("/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"):
             self.assertEqual(self.ask(path=path)[0], 200)
         self.assertEqual([x["path"] for x in self.asked()], ["/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"])
-
-    def test_several_on_one_line(self):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
-        for _ in range(3):
-            c.request("POST", "/v1/messages", json.dumps(ASK), {"authorization": "Bearer " + KEY})
-            r = c.getresponse()
-            self.assertIn("message_stop", r.read().decode())
-        c.close()
 
     def test_an_answer_that_breaks_off_is_seen_to(self):
         def cut(handler, body):
@@ -175,7 +189,7 @@ class Service(DoorCase):
         self.assertEqual(self.asked(), [])
 
     def test_requests_it_cannot_read_go_nowhere(self):
-        auth = "authorization: Bearer %s\r\n" % KEY
+        auth = "authorization: Bearer %s\r\n" % TOKEN
         for head, status in (("POST /v1/messages HTTP/1.1\r\n%stransfer-encoding: chunked\r\n\r\n0\r\n\r\n" % auth, 411),
                              ("POST /v1/messages HTTP/1.1\r\n%scontent-length: 5\r\ncontent-length: 6\r\n\r\nhello!" % auth, 400),
                              ("POST /v1/messages HTTP/1.1\r\nbad header: x\r\n\r\n", 400), ("nonsense\r\n\r\n", 400),
@@ -244,15 +258,14 @@ class NoInternet(DoorCase):
             self.assertEqual(self.ask(body)[0], 403)
         self.assertEqual(self.asked(), [])
 
-    def test_a_key_given_twice_is_sent_as_it_was_read(self):
-        text = '{"model": "m", "tools": [{"type": "web_search_20250305"}], "tools": [], "messages": []}'
-        self.assertEqual(self.ask(text)[0], 200)
-        self.assertEqual(self.asked()[0]["body"], {"model": "m", "tools": [], "messages": []})
-        self.assertEqual(self.ask(text.replace('"tools": []', '"x": 1'))[0], 403)
-
-    def test_the_betas_for_it_are_taken_out(self):
-        self.ask(anthropic_beta="claude-code-20250219,web-fetch-2025-09-10,mcp-client-2025-11-20,code-execution-2025-08-25,files-api-2025-04-14,skills-2025-10-02,oauth-2025-04-20")
-        self.assertEqual({k.lower(): v for k, v in self.asked()[0]["headers"].items()}["anthropic-beta"], "claude-code-20250219,oauth-2025-04-20")
+    def test_a_body_that_can_be_read_in_two_ways_is_refused(self):
+        web = '{"type": "web_search_20250305"}'
+        for body in ('{"tools": [%s], "tools": [], "messages": []}' % web, '{"messages": [{"role": "user", "role": "x"}]}', '{"x": NaN}',
+                     '\ufeff{"messages": []}', '{"messages": []}'.encode("utf-16"), b'{"x": "\xff"}'):
+            self.assertEqual(self.ask(body.encode() if isinstance(body, str) else body)[0], 403, body)
+        self.assertEqual(self.ask(content_encoding="gzip")[0], 403)
+        self.assertEqual(self.asked(), [])
+        self.assertEqual(self.ask('{"\\u0074ools": [%s]}' % web)[0], 403)
 
 
 class Web(DoorCase):
