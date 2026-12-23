@@ -1,5 +1,7 @@
 # Agent Airlock
 
+Not made by, connected with or endorsed by Anthropic. It runs the unmodified Claude Code, with your own sign-in.
+
 Agent Airlock is a Claude Code mod that lets a session start, follow, message and stop an **isolated session**: a separate Claude Code
 in a Docker container on this machine, which can change one folder and use the internet (or not, as you or Claude choose), with nobody asking it for
 permission.
