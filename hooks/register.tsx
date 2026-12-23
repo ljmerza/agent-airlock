@@ -96,6 +96,12 @@ const TOOL_SPECS = {
             'Any part of the owner\u2019s lists, which airlock_guide shows; only the owner can add to them. Without this and no_internet it ' +
             'has the whole internet. Choose it for work that needs only packages or a repository. Not together with no_internet.',
         },
+        preset: {
+          type: 'string',
+          description:
+            'A way to start one that the owner saved under a name (airlock_guide lists them). `minutes`, `sites`, `no_internet` and `clean` beside ' +
+            'it may only narrow it.',
+        },
         clean: {
           type: 'boolean',
           description:
@@ -297,7 +303,7 @@ function runsActing(command: string): boolean {
   const names = [...new Set([cmd.split('/').pop() ?? cmd, OWN_COMMAND])].map(escapeRe).join('|')
   // A line continued with a backslash is one command to the shell.
   const line = command.replace(/\\\r?\n/g, ' ')
-  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+(?:remove|clean)\\b|sites\\s+(?:add|remove)\\b`
+  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+(?:remove|clean)\\b|sites\\s+(?:add|remove)\\b|preset\\s+(?:save|remove)\\b`
   return new RegExp(
     `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|more\\b|stop\\b|${settings})`,
   ).test(line)
@@ -960,6 +966,10 @@ export const register: Register = (on, options) => {
     if (sites !== null && (sites.length === 0 || !sites.every((x) => typeof x === 'string' && x.trim() !== ''))) {
       return { deny: 'airlock_start: `sites` is a list of website names, at least one. For none at all use no_internet.' }
     }
+    if (e.preset !== undefined && e.preset !== null && (typeof e.preset !== 'string' || e.preset.trim() === '')) {
+      return { deny: 'airlock_start: `preset` is the name of one of the owner\u2019s presets.' }
+    }
+    const preset = typeof e.preset === 'string' ? e.preset.trim() : ''
     const isCopy =
       e.copy !== false || unaskedStarts.has(typeof e.tool_use_id === 'string' ? e.tool_use_id : '') || (await modeNow($)) === 'always'
     const args = ['run', '--folder', folder, ...reads.flatMap((p) => ['--read', p]), ...maxArgs()]
@@ -968,7 +978,8 @@ export const register: Register = (on, options) => {
     if (e.no_internet === true) args.push('--no-internet')
     if (sites !== null) args.push('--sites', sites.join(','))
     if (e.clean === true) args.push('--clean')
-    if (linger !== '') args.push('--linger', linger)
+    if (preset !== '') args.push('--preset', preset)
+    else if (linger !== '') args.push('--linger', linger) // a preset says its own
     args.push('--json')
     // The task goes on stdin, out of the process list.
     const r = await call($, args, { stdin: task, timeoutMs: 6 * 60_000, env: await labelEnv($) })

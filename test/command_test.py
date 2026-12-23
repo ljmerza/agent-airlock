@@ -366,6 +366,68 @@ class Sites(Case):
         self.assertIn("can't be read", self.cmd("sites", code=1).stderr)
 
 
+class Presets(Case):
+    def started(self, *flags):
+        ref = self.start(self.copy("c%d" % len(self.calls("run"))), "x", *flags)["ref"]
+        r = json.loads(self.read(self.run_dir(ref, "run.json")))
+        self.cmd("stop", ref)
+        return r["minutes"], r.get("network", "internet"), r.get("sites", []), bool(r.get("clean")), r["linger"]
+
+    def refused(self, words, *flags):
+        r = self.cmd("run", "--folder", self.folder, *flags, stdin="x", code=1)
+        self.assertIn(words, r.stderr, flags)
+        self.assertIn("may only narrow it", r.stderr)
+
+    def test_saved_listed_shown_removed(self):
+        self.assertEqual(self.cmd("preset").stdout, "No presets.\n")
+        self.assertIn("     none yet", self.cmd("guide").stdout)
+        r = self.cmd("preset", "save", "review", "--minutes", "60", "--sites", "github", "--clean", "--linger", "0")
+        self.assertEqual(r.stdout, "Saved. review: 60 minutes, only github, clean start, stays until it is stopped\n")
+        self.cmd("preset", "save", "plain")
+        self.assertEqual(self.cmd("preset", "list").stdout.splitlines()[0], "plain: 30 minutes, internet only, ends 10 min after its last word")
+        self.assertIn("     review: 60 minutes, only github, clean start", self.cmd("guide").stdout)
+        self.assertIn("review: 60 minutes", self.cmd("preset", "show", "review").stdout)
+        self.assertEqual(os.stat(os.path.join(self.state, "presets")).st_mode & 0o777, 0o700)
+        self.cmd("preset", "remove", "review")
+        self.assertIn("There is no preset review. There are: plain.", self.cmd("preset", "show", "review", code=1).stderr)
+        self.cmd("preset", "remove", "review", code=1)
+
+    def test_words(self):
+        for bad in (["save"], ["save", "a", "b"], ["save", "../x"], ["save", "A"], ["save", "x", "--minutes", "0"], ["save", "x", "--no-internet", "--sites", "github"],
+                    ["save", "x", "--folder", "/x"], ["save", "x", "--read", "/x"], ["save", "x", "--copy"], ["save", "x", "--preset", "y"],
+                    ["show"], ["list", "x"], ["rename", "x"]):
+            self.cmd("preset", *bad, code=2)
+        self.assertIn("Not on the owner's list", self.cmd("preset", "save", "x", "--sites", "example.com", code=1).stderr)
+        self.assertEqual(self.cmd("preset").stdout, "No presets.\n")
+        self.cmd("preset", "show", "../../token", code=1)
+
+    def test_a_start_by_one_which_words_beside_it_may_only_narrow(self):
+        self.setup_done()
+        self.folder = self.copy("good")
+        self.cmd("preset", "save", "wide", "--minutes", "90", "--linger", "20")
+        self.cmd("preset", "save", "some", "--sites", "github,pypi.org")
+        self.cmd("preset", "save", "shut", "--no-internet", "--clean", "--linger", "0")
+        self.assertEqual(self.started("--preset", "wide"), (90, "internet", [], False, 20))
+        self.assertEqual(self.started("--preset", "wide", "--minutes", "10", "--sites", "github", "--clean", "--linger", "5"), (10, "sites", ["github"], True, 5))
+        self.assertEqual(self.started("--preset", "some", "--sites", "api.github.com"), (30, "sites", ["api.github.com"], False, 10))
+        self.assertEqual(self.started("--preset", "some", "--no-internet"), (30, "claude", [], False, 10))
+        self.assertEqual(self.started("--preset", "shut", "--linger", "30"), (30, "claude", [], True, 30))
+        n = len(self.calls("create"))
+        self.refused("gives 90 minutes at most", "--preset", "wide", "--minutes", "91")
+        self.refused("lets it stay 20 minutes", "--preset", "wide", "--linger", "21")
+        self.refused("lets it stay 20 minutes", "--preset", "wide", "--linger", "0")
+        self.refused("doesn't reach packages", "--preset", "some", "--sites", "github,packages")
+        self.refused("doesn't reach github", "--preset", "shut", "--sites", "github")
+        self.refused("gives 30 minutes at most", "--preset", "some", "--minutes", "31")
+        self.assertIn("There is no preset nope", self.cmd("run", "--folder", self.folder, "--preset", "nope", stdin="x", code=1).stderr)
+        # What the owner took off the list since is not reached by way of a preset.
+        self.cmd("sites", "remove", "github")
+        self.assertIn("Not on the owner's list", self.cmd("run", "--folder", self.folder, "--preset", "some", stdin="x", code=1).stderr)
+        self.write(self.state, "presets/wide.json", '{"minutes": 9999}')
+        self.assertIn("can't be read", self.cmd("run", "--folder", self.folder, "--preset", "wide", stdin="x", code=1).stderr)
+        self.assertEqual(len(self.calls("create")), n)
+
+
 class Refusals(Case):
     def refused(self, path, words, flag="--folder"):
         extra = [] if flag == "--folder" else ["--folder", self.good]

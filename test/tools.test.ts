@@ -61,6 +61,18 @@ test('airlock_start hands over sites as one list, and says them', OPTIONS, async
   expect(r).toContain(', only packages, *.example.com, stops at')
 })
 
+test('airlock_start hands over a preset, and leaves lingering to it', { options: { command: FAKE, lingerMinutes: '25' } }, async ($, on) => {
+  engine(on)
+  const calls = installFake(on)
+  mock.clock(on)
+  await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x', preset: 'review', minutes: 5 })
+  expect(calls.find((c) => c.argv[1] === 'run')?.argv.slice(5)).toEqual(['--minutes', '5', '--preset', 'review', '--json'])
+  for (const preset of ['', 3, ['review'], {}]) {
+    expect((await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x', preset })).deny, JSON.stringify(preset)).toContain('one of the owner’s presets')
+  }
+  expect(calls.filter((c) => c.argv[1] === 'run')).toHaveLength(1)
+})
+
 test('sites that can’t be read start nothing, never one with the whole internet', OPTIONS, async ($, on) => {
   engine(on)
   const calls = installFake(on)

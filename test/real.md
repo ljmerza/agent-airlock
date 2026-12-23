@@ -114,3 +114,7 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     See: each with its size and whether its work is back; one question with the room it frees; the ones in use, or with work that wasn't fetched, stay.
     In Claude Code, `/airlock copies` shows the same list, and `/airlock copies clean` removes. (The command's part is in `test/command_test.py`, with real git
     and a real terminal; in Claude Code it is **not yet run**.)
+
+20. **Presets.** `$IS preset save look --minutes 20 --sites github --clean`, `$IS run --preset look --folder <copy> "..."`: the start's line says "only github, clean
+    start". With `--minutes 60` beside it: refused. In Claude Code ask for a session "with the preset look": the dialog shows `preset`. (**Not yet run**
+    in Claude Code; the command's part is in `test/command_test.py`.)

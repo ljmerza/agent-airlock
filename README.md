@@ -31,7 +31,7 @@ started and removed with it.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last three](#how-far-it-reaches-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
+| `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean?, preset? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last four](#how-far-it-reaches-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
 | `airlock_more` | `{ id, minutes? }`: [more time](#its-end-and-more-time), 15 minutes unless said | **asks** (but see always) |
@@ -45,7 +45,7 @@ own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fa
 The guide tells the model to use the tools, never the command's `run`, `tell`, `more` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
 the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell`, `more` or `stop`,
-or by `setup`, a new `limit`, `sites add` or `remove`, or `copies remove` or `clean`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+or by `setup`, a new `limit`, `sites add` or `remove`, `copies remove` or `clean`, or `preset save` or `remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
@@ -139,6 +139,12 @@ Claude's service reach the web for it (web search, page reading, code execution,
 If the address of Claude's service (looked up on your machine at the start) changes while a session runs, the session loses Claude and
 nothing else opens.
 
+**Presets.** `agent-airlock preset save review --minutes 60 --sites github --clean` keeps a way to start one under a name: the minutes,
+[how long it stays](#its-end-and-more-time), its reach and a clean start. What you leave out is kept as it is without a preset (30 minutes, 10 to stay,
+the internet). `run --preset review`, or `preset` of `airlock_start`, starts one so; what is said beside it may only narrow it (less time,
+less reach, clean), and more is refused. `preset list`, `show` and `remove` do the rest. They are kept in the state folder, never in a project, and the guide lists them for
+Claude. A preset holds no folders: those are said, and asked about, at each start.
+
 **What a list of websites doesn't stop.** It holds where a session goes, not what it says there: a site that takes uploads takes them from
 a session too. And a site behind a shared front (some large content networks) can be asked, inside the encrypted connection, for another
 site of the same front; the door can't see that. Add names you'd trust with the files the session can read.
@@ -208,14 +214,15 @@ a session wrote, which needs `jq` and much care in a shell.
 
 ```
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] [--json] "<task>"
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] [--preset <name>] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | more <id> [minutes] | stop <id>
 agent-airlock copies | copies remove <id> [--force] | copies clean [--yes]
+agent-airlock preset save <name> [the flags from --minutes to --clean] | preset [list] | preset show <name> | preset remove <name>
 agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--linger`, `more`, `--no-internet`, `--sites`, `--clean` and `copies --json`.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--linger`, `more`, `--no-internet`, `--sites`, `--clean`, `--preset` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your

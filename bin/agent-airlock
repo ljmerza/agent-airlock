@@ -76,7 +76,7 @@ def state(*parts):
 
 def ensure_state():
     os.umask(0o077)
-    for d in (state_dir(), state("runs"), state("copies")):
+    for d in (state_dir(), state("runs"), state("copies"), state("presets")):
         os.makedirs(d, mode=0o700, exist_ok=True)
         st = os.lstat(d)
         if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
@@ -1434,18 +1434,19 @@ def wait_file(path, name, seconds):
     return None
 
 
-def start(folder, reads, minutes, task, most=None, copies_dir=None, shut=False, clean_start=False, sites=None, linger=LINGER_DEFAULT):
-    """Starts one. [linger]: the minutes it stays after its last word. [shut]: no internet. [sites]: only these websites. [clean_start]: none of the folder's own instructions. With [copies_dir] it works in a copy made there, which goes again if the start fails."""
+def start(folder, reads, how, task, most=None, copies_dir=None):
+    """Starts one. [how]: a whole set of choices (see `whole`). With [copies_dir] it works in a copy made there, which goes again if the start fails."""
     made = []
     try:
-        return start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites, linger)
+        return start_in(folder, reads, how, task, most, copies_dir, made)
     except BaseException:
         for c in made:
             discard_copy(c)
         raise
 
 
-def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites, linger):
+def start_in(folder, reads, how, task, most, copies_dir, made):
+    minutes, shut, sites = how["minutes"], how["network"] == "claude", how["sites"]
     why = obstacles()
     if why:
         raise Refused(" ".join(why))
@@ -1479,12 +1480,12 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
                   if os.path.exists(p) and not os.path.islink(p)]
         now = int(time.time() * 1000)
         r = {"ref": ref, "folder": folder, "reads": reads, "minutes": minutes, "startedTime": now,
-             "endBy": now + minutes * 60000, "base": base, "guards": guards, "image": image_record()["id"], "linger": linger, "starting": True}
+             "endBy": now + minutes * 60000, "base": base, "guards": guards, "image": image_record()["id"], "linger": how["linger"], "starting": True}
         if shut:
             r["network"] = "claude"
         elif sites:
             r.update(network="sites", sites=approved(sites))
-        if clean_start:
+        if how["clean"]:
             r["clean"] = True
         if made:
             r["copy"] = made[0]
@@ -1591,34 +1592,147 @@ def stdin_text():
     return sys.stdin.buffer.read(2 * 1024 * 1024).decode("utf-8", "replace")
 
 
+# ── What a start may be told of the session itself, and presets of it ───────────────────────────
+
+CHOICES = {"--minutes": True, "--linger": True, "--no-internet": False, "--sites": True, "--clean": False}
+PRESET_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+def choices(flags):
+    """What the flags of CHOICES say, only what was said: minutes, linger, network ("claude", "sites"), sites, clean."""
+    said = {}
+    for flag, key, least, words in (("--minutes", "minutes", 1, "from 1 to %d" % MINUTES_MAX),
+                                    ("--linger", "linger", 0, "of minutes from 0 (it stays until it is stopped) to %d" % MINUTES_MAX)):
+        given = [v for k, v in flags if k == flag]
+        if len(given) > 1 or any(not re.match(r"^\d{1,3}$", v) or not least <= int(v) <= MINUTES_MAX for v in given):
+            raise Usage("%s is a whole number %s" % (flag, words))
+        if given:
+            said[key] = int(given[0])
+    sites = [w for k, v in flags if k == "--sites" for w in site_words(v)]
+    if any(k == "--no-internet" for k, _ in flags):
+        if sites:
+            raise Usage("--sites and --no-internet don't go together")
+        said["network"] = "claude"
+    elif sites:
+        said.update(network="sites", sites=list(dict.fromkeys(sites)))
+    if any(k == "--clean" for k, _ in flags):
+        said["clean"] = True
+    return said
+
+
+def whole(said):
+    """[said] with what holds where nothing was said."""
+    return {"minutes": MINUTES_DEFAULT, "linger": LINGER_DEFAULT, "network": "internet", "sites": [], "clean": False, **said}
+
+
+def narrowed(name, preset, said):
+    """[preset] with what was [said] beside it, which may only make it less."""
+    def no(why):
+        raise Refused("The preset %s %s. What is said beside a preset may only narrow it." % (name, why))
+
+    if said.get("minutes", 0) > preset["minutes"]:
+        no("gives %d minutes at most" % preset["minutes"])
+    if "linger" in said and preset["linger"] and not 0 < said["linger"] <= preset["linger"]:
+        no("lets it stay %d minutes at most after its last word" % preset["linger"])
+    if said.get("network") == "sites" and preset["network"] != "internet":
+        own = names_of(preset["sites"])
+        more = [w for w in said["sites"] if not all(holds(own, n) for n in names_of([w]))]
+        if more:
+            no("doesn't reach %s" % ", ".join(more))
+    if "network" in said:
+        said = {"sites": [], **said}
+    return {**preset, **said}
+
+
+def load_preset(name):
+    p = load(state("presets", name + ".json")) if PRESET_NAME.match(name) else None
+    try:
+        if p is not None and p["network"] in ("internet", "sites", "claude") and isinstance(p["clean"], bool) and \
+                1 <= p["minutes"] <= MINUTES_MAX and 0 <= p["linger"] <= MINUTES_MAX and (p["network"] == "sites") == bool(p["sites"]):
+            return p
+    except (KeyError, TypeError):
+        pass
+    if p is not None or (PRESET_NAME.match(name) and os.path.lexists(state("presets", name + ".json"))):
+        raise Refused("The preset %s can't be read. Save it again." % name)
+    names = all_presets()
+    raise Refused("There is no preset %s. %s" % (clean(name) or "without a name", "There are: %s." % ", ".join(names) if names else "There is none at all."))
+
+
+def all_presets():
+    try:
+        return sorted(n[:-5] for n in os.listdir(state("presets")) if n.endswith(".json") and PRESET_NAME.match(n[:-5]))
+    except OSError:
+        return []
+
+
+def preset_words(p):
+    return "%d minutes, %s%s, %s" % (p["minutes"], reach_words(p), ", clean start" if p["clean"] else "",
+                                     "ends %d min after its last word" % p["linger"] if p["linger"] else "stays until it is stopped")
+
+
+def preset_lines():
+    lines = []
+    for n in all_presets():
+        try:
+            lines.append("%s: %s" % (n, preset_words(load_preset(n))))
+        except Refused as e:
+            lines.append("%s: %s" % (n, e))
+    return lines
+
+
+def cmd_preset(words):
+    what, words = (words[0], words[1:]) if words else ("list", [])
+    if what == "save":
+        flags, rest = parse(words, {**CHOICES, **{f: v for f, v in RUN_FLAGS.items() if f not in CHOICES}})
+        other = [k for k, _ in flags if k not in CHOICES]
+        if other:
+            raise Usage("a preset doesn't hold %s: folders, copies and the rest are said at each start. It holds %s" % (other[0], ", ".join(CHOICES)))
+        if len(rest) != 1 or not PRESET_NAME.match(rest[0]):
+            raise Usage("preset save needs one name: small letters, digits and dashes, at most 40")
+        p = whole(choices(flags))
+        approved(p["sites"])
+        store(state("presets", rest[0] + ".json"), p)
+        out("Saved. %s: %s" % (rest[0], preset_words(p)))
+        return 0
+    _, rest = parse(words, {})
+    if what == "list" and not rest:
+        for line in preset_lines() or ["No presets."]:
+            out(line)
+    elif what == "show" and len(rest) == 1:
+        out("%s: %s" % (rest[0], preset_words(load_preset(rest[0]))))
+    elif what == "remove" and len(rest) == 1:
+        if rest[0] not in all_presets():
+            load_preset(rest[0])
+        os.unlink(state("presets", rest[0] + ".json"))
+        out("Removed %s." % rest[0])
+    else:
+        raise Usage("preset save <name> [flags], preset [list], preset show <name>, or preset remove <name>")
+    return 0
+
+
+RUN_FLAGS = {"--folder": True, "--read": True, "--max": True, "--json": False, "--copy": False, "--copies-dir": True, "--preset": True,
+             **CHOICES}
+
+
 def cmd_run(words):
-    flags, rest = parse(words, {"--folder": True, "--read": True, "--minutes": True, "--max": True, "--json": False,
-                                "--copy": False, "--copies-dir": True, "--no-internet": False, "--sites": True, "--clean": False,
-                                "--linger": True})
+    flags, rest = parse(words, RUN_FLAGS)
     folders = [v for k, v in flags if k == "--folder"]
     if len(folders) != 1:
         raise Usage("run needs one --folder")
-    minutes = [v for k, v in flags if k == "--minutes"]
-    if len(minutes) > 1 or any(not re.match(r"^\d{1,3}$", v) or not 1 <= int(v) <= MINUTES_MAX for v in minutes):
-        raise Usage("--minutes is a whole number from 1 to %d" % MINUTES_MAX)
-    linger = [v for k, v in flags if k == "--linger"]
-    if len(linger) > 1 or any(not re.match(r"^\d{1,3}$", v) or int(v) > MINUTES_MAX for v in linger):
-        raise Usage("--linger is a whole number of minutes from 0 (it stays until it is stopped) to %d" % MINUTES_MAX)
     if len(rest) > 1:
         raise Usage("too many words: put the task in quotes")
     copying = any(k == "--copy" for k, _ in flags)
     dirs = [v for k, v in flags if k == "--copies-dir"]
     if len(dirs) > 1 or (dirs and not (copying and os.path.isabs(dirs[0]))):
         raise Usage("--copies-dir is one absolute path, with --copy")
-    shut = any(k == "--no-internet" for k, _ in flags)
-    sites = [w for k, v in flags if k == "--sites" for w in site_words(v)]
-    if shut and sites:
-        raise Usage("--sites and --no-internet don't go together")
+    said = choices(flags)
+    presets = [v for k, v in flags if k == "--preset"]
+    if len(presets) > 1:
+        raise Usage("one --preset")
+    how = narrowed(presets[0], load_preset(presets[0]), said) if presets else whole(said)
     task = rest[0] if rest else stdin_text()
-    r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"],
-              int(minutes[0]) if minutes else MINUTES_DEFAULT, task, take_max(flags),
-              (dirs[0] if dirs else os.path.join(HOME, "airlock")) if copying else None,
-              shut, any(k == "--clean" for k, _ in flags), sites, int(linger[0]) if linger else LINGER_DEFAULT)
+    r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"], how, task, take_max(flags),
+              (dirs[0] if dirs else os.path.join(HOME, "airlock")) if copying else None)
     if any(k == "--json" for k, _ in flags):
         out(json.dumps(wire(r)))
     else:
@@ -2110,6 +2224,9 @@ one only when the owner asked for it or agreed to it in this conversation.
    --clean        it is told nothing by the project: its CLAUDE.md, rules, settings, hooks, skills, agents and MCP
                   servers are not used (they stay as files it can read). For a fresh opinion. The owner's own are never
                   there. Say in the task what it needs to know of the project's rules.
+   --preset <name> starts one the way the owner saved it. What you say beside it may only narrow it (less time, less reach,
+   clean); more than it holds is refused. The owner's presets now:
+%(presets)s
 %(self)s run --folder /path/to/project --copy --minutes 60 <<'TASK'
 Fix the failing tests in test/parser. Change only src/parser and test/parser. Don't add packages.
 Done is: npm test passes. Commit on the branch you are on, with messages like "fix: the empty file".
@@ -2182,12 +2299,13 @@ def cmd_guide(words):
         else:
             out("A start would go now.")
     out("")
-    out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none"})
+    out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none",
+                 "presets": "\n".join("     " + x for x in preset_lines()) or "     none yet"})
     return 0
 
 
 COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "more": cmd_more, "stop": cmd_stop, "status": cmd_status,
-            "guide": cmd_guide, "setup": cmd_setup, "limit": cmd_limit,
+            "guide": cmd_guide, "setup": cmd_setup, "preset": cmd_preset, "limit": cmd_limit,
             "copies": cmd_copies}
 
 USAGE = """usage: agent-airlock <command>
@@ -2195,7 +2313,7 @@ USAGE = """usage: agent-airlock <command>
   status             what is missing, what runs, what ended with work uncommitted
   guide              how to make the git copy, write the task, follow it and take the work back
   run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N]
-      [--no-internet | --sites <list>] [--clean] [--json] [--] "<task>"
+      [--no-internet | --sites <list>] [--clean] [--preset <name>] [--json] [--] "<task>"
                      --no-internet: it reaches nothing but Claude; --sites: only these websites (github.com,*.npmjs.org, or
                      the ready lists packages and github), of those `sites` holds; --clean: none of the project's own instructions;
                      --linger: the minutes it stays after its last word with nothing further told (10; 0: until stopped);
@@ -2208,6 +2326,8 @@ USAGE = """usage: agent-airlock <command>
   more <id> [minutes]    more time (15 unless said), up to 240 minutes in all
   stop <id>
   limit [1|3|5|10|unlimited]   how many may run at once
+  preset save <name> [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] | preset [list] | preset show <name> | preset remove <name>
+                         ways to start one, for `run --preset <name>`; what is said beside it may only narrow it
   sites [show] | sites add <name>... | sites remove <name>...   the websites --sites may name
 `run`, `status` and `guide` take --max <1|3|5|10|unlimited>, which wins over `limit` for that call."""
 
