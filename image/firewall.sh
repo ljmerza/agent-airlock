@@ -1,14 +1,19 @@
 #!/bin/bash
-# An isolated session's firewall, run as root in the container's own network namespace.
+# The firewalls of an isolated session, each run as root in its container's own network namespace, and each proven:
+# tries at what must be refused are made, or nothing starts.
 #
+# The session's own container:
+#   firewall.sh session    nothing but the door (ISO_DOOR, address:port): no internet, no name lookup, not this machine, not the
+#                          home network. The door must answer, with the reach this session was given (ISO_NET).
+# The door's (it has a second network, on which the session is):
 #   firewall.sh internet   public resolvers only; every private and special range refused, the host's own addresses
 #                          (ISO_HOST_ADDRS) and the public address it is reached at (ISO_PUBLIC_ADDRS) too.
-#                          Nothing comes in, IPv6 fails closed, and tries at the gateway, a private address, a
-#                          link-local one and each host address must be refused, or the session doesn't start.
-#   firewall.sh claude     nothing but Claude's own service: the addresses in ISO_CLAUDE_ADDRS, on port 443. No resolver, so no
-#                          name lookup carries anything out either. The same refusals, and tries at a public address
-#                          must be refused too.
+#                          IPv6 fails closed, and tries at the gateway, a private address, a link-local one and each
+#                          host address must be refused.
+#   firewall.sh claude     nothing but Claude's own service: the addresses in ISO_CLAUDE_ADDRS, on port 443. No resolver.
+#                          The same refusals, and tries at a public address must be refused too.
 #   firewall.sh public A,B replaces the public addresses while running.
+# To the door only the session's network comes in (not this machine, whose address there is ISO_NET_GATEWAY), on ISO_DOOR_PORT.
 set -euo pipefail
 # ISO_FW_PATH is for the tests' stand-ins; the container's environment comes from the command alone.
 PATH="${ISO_FW_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
@@ -35,7 +40,7 @@ if [ "$MODE" = public ]; then
   say "public addresses replaced"
   exit 0
 fi
-case "$MODE" in internet | claude) ;; *) die "mode is internet, claude or public, not $MODE" ;; esac
+case "$MODE" in internet | claude | session) ;; *) die "mode is internet, claude, session or public, not $MODE" ;; esac
 
 iptables -P INPUT ACCEPT; iptables -P OUTPUT ACCEPT; iptables -P FORWARD ACCEPT
 iptables -F; iptables -X
@@ -70,9 +75,45 @@ else
 fi
 
 iptables -A INPUT -i lo -j ACCEPT
+# Docker's own resolver, which hears on loopback in here and asks from outside this firewall.
+iptables -A OUTPUT -d 127.0.0.11 -j REJECT --reject-with icmp-admin-prohibited
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+if [ "$MODE" = session ]; then
+  [[ "${ISO_DOOR:-}" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}$ ]] || die "no door"
+  door="${ISO_DOOR%:*}" port="${ISO_DOOR#*:}"
+  iptables -A OUTPUT -p tcp -d "$door" --dport "$port" -j ACCEPT
+  iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
+  iptables -P INPUT DROP; iptables -P FORWARD DROP; iptables -P OUTPUT DROP
+
+  # Proof: no try may come to a connection. (Most have no route from here at all, so no rule's count would tell.)
+  shut() {
+    local took
+    took="$(curl -s --noproxy '*' --max-time 3 -o /dev/null -w '%{time_connect}' "http://$1/" || true)"
+    [[ "$took" =~ ^0([.,]0*)?$ ]] || die "a try at $2 $1 wasn't refused"
+  }
+  shut 1.1.1.1:443 "the internet"
+  shut 9.9.9.9:53 "the internet"
+  shut 10.255.255.254:80 "the home network"
+  shut 192.168.1.1:80 "the home network"
+  shut 169.254.169.254:80 "a link-local address"
+  shut "$door:9" "another port of the door"
+  for a in $(list "${ISO_HOST_ADDRS:-}"); do
+    if valid_v4 "$a"; then shut "$a:22" "the host's address"; shut "$a:53" "the host's address"; fi
+  done
+  for a in $(list "${ISO_PUBLIC_ADDRS:-}"); do
+    if valid_v4 "$a"; then shut "$a:443" "this network's public address"; fi
+  done
+  for name in example.com api.anthropic.com; do
+    if timeout 10 getent ahostsv4 "$name" >/dev/null; then die "the name $name could be looked up"; fi
+  done
+  answer="$(curl -s --noproxy '*' --max-time 5 "http://$ISO_DOOR/airlock" || true)"
+  [ "$answer" = "airlock ${ISO_NET:-}" ] || die "the door didn't answer as it should (${answer:-nothing})"
+  say "nothing but the door at $ISO_DOOR (${ISO_NET:-}); IPv6 $v6"
+  exit 0
+fi
 
 ipset create "$LOCAL_SET" hash:net family inet
 for r in 10.0.0.0/8 192.168.0.0/16 172.16.0.0/12 169.254.0.0/16 100.64.0.0/10 127.0.0.0/8 0.0.0.0/8 224.0.0.0/4 240.0.0.0/4; do
@@ -80,6 +121,8 @@ for r in 10.0.0.0/8 192.168.0.0/16 172.16.0.0/12 169.254.0.0/16 100.64.0.0/10 12
 done
 gw="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit } }')"
 [ -n "$gw" ] || die "no gateway: the firewall can't be proven"
+out_if="$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')"
+[ -n "$out_if" ] || die "no way out: the firewall can't be proven"
 nets="$(ip -4 route show 2>/dev/null | awk '$1 != "default" && $1 ~ /^[0-9.]+(\/[0-9]+)?$/ { print $1 }' | sort -u)"
 for n in $gw $nets; do ipset add -exist "$LOCAL_SET" "$n"; done
 
@@ -106,6 +149,11 @@ dns=""
   dns="$dns $ns"
 done
 [ "$MODE" = claude ] || [ -n "${dns// }" ] || die "no usable resolver"
+
+# What comes in: the session, by the other network alone. Not this machine, which has an address there too.
+[[ "${ISO_DOOR_PORT:-}" =~ ^[0-9]{1,5}$ ]] || die "no port for the session to come in by"
+valid_v4 "${ISO_NET_GATEWAY:-}" && iptables -A INPUT -s "$ISO_NET_GATEWAY" -j DROP
+iptables -A INPUT ! -i "$out_if" -p tcp --dport "$ISO_DOOR_PORT" -j ACCEPT
 
 # Every refused set comes before the resolvers, so no resolver in them is ever let through.
 for s in "$HOST_SET" "$PUBLIC_SET" "$LOCAL_SET"; do

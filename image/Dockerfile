@@ -1,4 +1,4 @@
-# The image an isolated session runs in. Built by `agent-airlock setup` from a copy of this folder.
+# The image an isolated session and its door run in. Built by `agent-airlock setup` from a copy of this folder.
 # Claude Code is installed in the image: nothing of the host's own install, settings or sign-in goes in.
 FROM ubuntu:24.04@sha256:73b999393d07f2bf65a40373778a44dc9a6d54ad7718d29247d8ff9413c4d6a8
 
@@ -21,7 +21,7 @@ RUN if getent passwd "$ISO_UID" >/dev/null; then userdel -r "$(getent passwd "$I
  && { getent group "$ISO_GID" >/dev/null || groupadd -g "$ISO_GID" iso; } \
  && useradd -u "$ISO_UID" -g "$ISO_GID" -M -d /iso-home -s /bin/bash iso
 
-COPY entry.sh firewall.sh inside.py /iso-image/
+COPY entry.sh firewall.sh inside.py door.py /iso-image/
 
 # No setuid or setgid program anywhere; our own scripts root's alone.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \

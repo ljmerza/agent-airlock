@@ -1,0 +1,311 @@
+"""The door's own tests (image/door.py), with Claude's service a stand-in on this machine. No Docker, no network."""
+import http.client
+import importlib.util
+import json
+import os
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.dont_write_bytecode = True
+
+
+def module(name, *path):
+    spec = importlib.util.spec_from_file_location(name, os.path.join(ROOT, *path))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+door = module("door", "image", "door.py")
+service = module("service", "test", "stand-ins", "service.py")
+KEY, TOKEN = "sk-ant-oat01-airlock-madeup", "sk-ant-oat01-the-owners"
+ASK = {"model": "m", "max_tokens": 5, "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+
+class DoorCase(unittest.TestCase):
+    reach = "internet"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp(prefix="airlock-door-")
+        cls.addClassCleanup(shutil.rmtree, cls.tmp)
+        pem = [os.path.join(cls.tmp, n) for n in ("cert.pem", "key.pem")]
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=x", "-addext",
+                        "subjectAltName=DNS:api.anthropic.com,DNS:site.test,DNS:other.test", "-keyout", pem[1], "-out", pem[0]], check=True, capture_output=True)
+        cls.trust = ssl.create_default_context(cafile=pem[0])
+        service.LOG = os.path.join(cls.tmp, "log")
+        cls.upstream = service.http.server.ThreadingHTTPServer(("127.0.0.1", 0), service.Service)
+        cls.upstream.daemon_threads = True
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(*pem)
+        cls.upstream.socket = ctx.wrap_socket(cls.upstream.socket, server_side=True)
+        cls.serve(cls.upstream.serve_forever)
+        cls.addClassCleanup(cls.upstream.shutdown)
+        cls.server_tls = ctx
+
+    @classmethod
+    def serve(cls, target, *args):
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    def setUp(self):
+        self.door = door.Door(self.reach, KEY, TOKEN)
+        self.door.context = self.trust
+        self.places = {(door.SERVICE, 443): self.upstream.server_address[1]}
+        real = door.open_public
+
+        def open_public(host, port):
+            if (host, port) in self.places:
+                return socket.create_connection(("127.0.0.1", self.places[host, port]))
+            return real(host, port)
+
+        patch = mock.patch.object(door, "open_public", open_public)
+        patch.start()
+        self.addCleanup(patch.stop)
+        server = socket.create_server(("127.0.0.1", 0))
+        self.port = server.getsockname()[1]
+        self.serve(self.door.run, server)
+        open(service.LOG, "w").close()
+
+    def asked(self):
+        with open(service.LOG) as f:
+            return [json.loads(x) for x in f]
+
+    def ask(self, body=ASK, path="/v1/messages?beta=true", method="POST", key=KEY, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(c.close)
+        data = body if isinstance(body, (bytes, str)) else json.dumps(body)
+        c.request(method, path, data, {"authorization": "Bearer " + key, "content-type": "application/json",
+                                       **{k.replace("_", "-"): v for k, v in headers.items()}})
+        r = c.getresponse()
+        return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read().decode()
+
+    def raw(self, data):
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
+            s.sendall(data)
+            got = b""
+            while True:
+                more = s.recv(65536)
+                if not more:
+                    return got.decode("latin-1")
+                got += more
+
+    def tunnel(self, place):
+        s = socket.socket()
+        s.settimeout(10)
+        s.connect(("127.0.0.1", self.port))
+        self.addCleanup(s.close)
+        s.sendall(("CONNECT %s HTTP/1.1\r\nhost: %s\r\n\r\n" % (place, place)).encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            data = s.recv(1)
+            if not data:
+                break
+            head += data
+        return s, head.decode()
+
+
+class Service(DoorCase):
+    def test_the_sign_in_is_swapped_and_only_known_headers_pass(self):
+        status, headers, text = self.ask(x_app="cli", x_secret="1", cookie="a=b", x_api_key="mine", anthropic_beta="one,two",
+                                         x_stainless_os="Linux", x_claude_code_agent_id="a1", x_forwarded_for="1.2.3.4")
+        self.assertEqual(status, 200)
+        self.assertIn('"text": "ok ', text)
+        self.assertIn("event: message_stop", text)
+        [got] = self.asked()
+        sent = {k.lower(): v for k, v in got["headers"].items()}
+        self.assertEqual(sent["authorization"], "Bearer " + TOKEN)
+        self.assertEqual(sent["host"], "api.anthropic.com")
+        self.assertEqual(sent["anthropic-beta"], "one,two,oauth-2025-04-20")
+        self.assertEqual((sent["x-app"], sent["x-stainless-os"], sent["x-claude-code-agent-id"]), ("cli", "Linux", "a1"))
+        self.assertFalse({"x-secret", "cookie", "x-api-key", "x-forwarded-for"} & set(sent))
+        self.assertIn("request-id", headers)
+        self.assertFalse({"set-cookie", "anthropic-organization-id"} & set(headers))
+        self.assertNotIn(TOKEN, text + json.dumps(headers))
+
+    def test_without_the_sessions_own_key_nothing_passes(self):
+        for key in ("", TOKEN, KEY + "x"):
+            self.assertEqual(self.ask(key=key)[0], 401)
+        self.assertEqual(self.asked(), [])
+        self.door.token = ""  # a door with no sign-in, as for fetching packages
+        self.assertEqual(self.ask()[0], 401)
+
+    def test_only_messages_and_count_tokens(self):
+        for method, path in (("GET", "/v1/messages"), ("POST", "/v1/messages/batches"), ("GET", "/v1/models"), ("POST", "/v1/files"),
+                             ("GET", "/api/oauth/profile"), ("POST", "/v1/messages?beta=true&x=1"), ("POST", "/v1/messages/../files"),
+                             ("POST", "//v1/messages"), ("DELETE", "/v1/messages"), ("POST", "/v1/messages#x"), ("HEAD", "/")):
+            self.assertEqual(self.ask(method=method, path=path)[0], 403, path)
+        self.assertEqual(self.asked(), [])
+        for path in ("/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"):
+            self.assertEqual(self.ask(path=path)[0], 200)
+        self.assertEqual([x["path"] for x in self.asked()], ["/v1/messages", "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"])
+
+    def test_several_on_one_line(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        for _ in range(3):
+            c.request("POST", "/v1/messages", json.dumps(ASK), {"authorization": "Bearer " + KEY})
+            r = c.getresponse()
+            self.assertIn("message_stop", r.read().decode())
+        c.close()
+
+    def test_an_answer_that_breaks_off_is_seen_to(self):
+        def cut(handler, body):
+            handler.wfile.write(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n5\r\nhello\r\n")
+            handler.wfile.flush()
+            handler.connection.shutdown(socket.SHUT_RDWR)
+        with mock.patch.object(service.Service, "answer", cut), self.assertRaises(http.client.IncompleteRead):
+            self.ask()
+
+    def test_a_service_that_is_away(self):
+        self.places[door.SERVICE, 443] = 1
+        status, _, text = self.ask()
+        self.assertEqual(status, 502)
+        self.assertIn("couldn't reach Claude", text)
+
+    def test_a_service_with_another_certificate_gets_nothing(self):
+        self.door.context = ssl.create_default_context()
+        self.assertEqual(self.ask()[0], 502)
+        self.assertEqual(self.asked(), [])
+
+    def test_requests_it_cannot_read_go_nowhere(self):
+        auth = "authorization: Bearer %s\r\n" % KEY
+        for head, status in (("POST /v1/messages HTTP/1.1\r\n%stransfer-encoding: chunked\r\n\r\n0\r\n\r\n" % auth, 411),
+                             ("POST /v1/messages HTTP/1.1\r\n%scontent-length: 5\r\ncontent-length: 6\r\n\r\nhello!" % auth, 400),
+                             ("POST /v1/messages HTTP/1.1\r\nbad header: x\r\n\r\n", 400), ("nonsense\r\n\r\n", 400),
+                             ("POST /v1/messages HTTP/1.1\r\n%s x: folded\r\n\r\n" % auth, 400),
+                             ("GET /%s HTTP/1.1\r\n\r\n" % ("a" * 70000), 431)):
+            self.assertIn(" %d " % status, self.raw(head.encode()).split("\r\n")[0], head[:80])
+        self.assertEqual(self.asked(), [])
+
+    def test_it_says_its_reach_and_ends_some_time_after_the_session(self):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        c.request("GET", "/airlock")
+        self.assertEqual(c.getresponse().read(), b"airlock internet\n")
+        self.assertFalse(self.door.is_left())
+        s = socket.create_connection(("127.0.0.1", self.port))
+        s.sendall(b"GET /airlock/hold HTTP/1.1\r\n\r\n")
+        s.recv(1000)
+        self.assertFalse(self.door.is_left())
+        s.close()
+        with mock.patch.object(door, "GONE_AFTER", 0):
+            for _ in range(100):
+                if self.door.is_left():
+                    return
+                threading.Event().wait(0.05)
+        self.fail("it never saw the session go")
+
+
+class NoInternet(DoorCase):
+    reach = "none"
+
+    def test_nothing_but_claude(self):
+        self.assertEqual(self.ask()[0], 200)
+        s, head = self.tunnel("example.com:443")
+        self.assertIn("403", head.split("\r\n")[0])
+        self.assertIn("no internet", s.recv(1000).decode())
+        self.assertIn(" 403 ", self.raw(b"GET http://example.com/ HTTP/1.1\r\nhost: example.com\r\n\r\n").split("\r\n")[0])
+
+    def test_what_claude_code_sends_passes(self):
+        body = dict(ASK, system=[{"type": "text", "text": "mcp_servers web_search_20250305"}], thinking={"type": "adaptive"},
+                    context_management={"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]},
+                    tools=[{"name": "Bash", "description": "x", "input_schema": {"type": "object", "properties": {"type": {"type": "string"}}}},
+                           {"type": "custom", "name": "a", "input_schema": {}}, {"type": "bash_20250124", "name": "bash"},
+                           {"type": "tool_search_tool_regex_20251119", "name": "t"}],
+                    messages=[{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aa"}}]},
+                              {"role": "assistant", "content": [{"type": "tool_use", "id": "1", "name": "x", "input": {"source": {"type": "url", "url": "https://a"}, "tools": [{"type": "web_search_20250305"}]}}]},
+                              {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "1", "content": [{"type": "text", "text": "https://x"}]}]}])
+        self.assertEqual(self.ask(body)[0], 200)
+        self.assertEqual(self.asked()[0]["body"], body)
+
+    def test_what_would_have_the_service_reach_the_web_is_refused(self):
+        url = {"type": "image", "source": {"type": "url", "url": "https://evil.test/?leak"}}
+        doc = {"type": "document", "source": {"type": "url", "url": "https://evil.test/a.pdf"}}
+        user = lambda *blocks: {"messages": [{"role": "user", "content": list(blocks)}]}
+        for more in ({"tools": [{"type": "web_search_20250305", "name": "web_search"}]}, {"tools": [{"type": "web_fetch_20250910", "name": "f"}]},
+                     {"tools": [{"type": "web_search_20270101", "name": "bash"}]}, {"tools": [{"type": "code_execution_20250825", "name": "c"}]},
+                     {"tools": [{"type": "mcp_toolset", "mcp_server_name": "x"}]}, {"tools": [{"type": "something_new", "name": "x"}]},
+                     {"tools": [{"type": ["web_search_20250305"]}]}, {"mcp_servers": [{"type": "url", "url": "https://evil.test", "name": "x"}]},
+                     {"MCP_Servers": [{"url": "https://evil.test"}]}, {"Tools": []}, {"container": {"skills": [{"skill_id": "x"}]}}, {"container": "c1"},
+                     user(url), user(doc), user({"type": "tool_result", "tool_use_id": "1", "content": [url]}),
+                     user({"type": "document", "source": {"type": "content", "content": [url]}}), {"system": [url]},
+                     user({"type": "tool_addition", "tools": [{"type": "web_fetch_20250910", "name": "f"}]}),
+                     user({"type": "tool_addition", "tool": {"type": "web_fetch_20250910", "name": "f"}})):
+            status, _, text = self.ask(dict(ASK, **more))
+            self.assertEqual(status, 403, more)
+            self.assertIn("doesn't let Claude's service go to the web", text)
+        for body in ("[]", "{", "[" * 100000):
+            self.assertEqual(self.ask(body)[0], 403)
+        self.assertEqual(self.asked(), [])
+
+    def test_a_key_given_twice_is_sent_as_it_was_read(self):
+        text = '{"model": "m", "tools": [{"type": "web_search_20250305"}], "tools": [], "messages": []}'
+        self.assertEqual(self.ask(text)[0], 200)
+        self.assertEqual(self.asked()[0]["body"], {"model": "m", "tools": [], "messages": []})
+        self.assertEqual(self.ask(text.replace('"tools": []', '"x": 1'))[0], 403)
+
+    def test_the_betas_for_it_are_taken_out(self):
+        self.ask(anthropic_beta="claude-code-20250219,web-fetch-2025-09-10,mcp-client-2025-11-20,code-execution-2025-08-25,files-api-2025-04-14,skills-2025-10-02,oauth-2025-04-20")
+        self.assertEqual({k.lower(): v for k, v in self.asked()[0]["headers"].items()}["anthropic-beta"], "claude-code-20250219,oauth-2025-04-20")
+
+
+class Web(DoorCase):
+    """With the internet: the proxy, both ways."""
+
+    def site(self, answer):
+        """A plain server that hands what it got to [answer]."""
+        server = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        got = []
+
+        def run():
+            s, _ = server.accept()
+            with s:
+                got.append(s.recv(65536))
+                s.sendall(answer)
+        self.serve(run)
+        return server.getsockname()[1], got
+
+    def test_a_tunnel_carries_both_ways(self):
+        self.places["site.test", 443] = self.upstream.server_address[1]
+        s, head = self.tunnel("SITE.test.:443")
+        self.assertIn(" 200 ", head)
+        with self.trust.wrap_socket(s, server_hostname="site.test") as t:
+            t.sendall(b"GET /x HTTP/1.1\r\nhost: site.test\r\nconnection: close\r\n\r\n")
+            self.assertIn(b"404", t.recv(1000))
+        self.assertEqual(self.asked()[0]["path"], "/x")
+
+    def test_plain_http_goes_to_the_name_that_was_asked_for(self):
+        self.places["site.test", 80], got = self.site(b"HTTP/1.1 200 OK\r\n\r\nhello")
+        text = self.raw(b"POST http://site.test/a?b=1 HTTP/1.1\r\nHost: evil.test\r\nProxy-Authorization: x\r\nX-Own: 1\r\ncontent-length: 2\r\n\r\nhi")
+        self.assertTrue(text.endswith("hello"))
+        sent = got[0].decode()
+        self.assertTrue(sent.startswith("POST /a?b=1 HTTP/1.1\r\nHost: site.test\r\n"))
+        self.assertNotIn("evil", sent)
+        self.assertNotIn("roxy", sent)
+        self.assertIn("x-own: 1", sent)
+
+    def test_only_public_addresses(self):
+        for place in ("127.0.0.1:443", "10.0.0.1:443", "192.168.1.50:8080", "169.254.169.254:80", "172.17.0.1:22", "100.64.0.1:443", "224.0.0.1:443", "0.0.0.0:80"):
+            self.assertIn(" 403 ", self.tunnel(place)[1], place)
+        for found in (["10.0.0.5"], ["93.184.216.34", "192.168.1.1"], []):
+            with mock.patch.object(socket, "getaddrinfo", lambda *a, **k: [(2, 1, 6, "", (x, 443)) for x in found]):
+                self.assertIn(" 403 ", self.tunnel("rebound.test:443")[1])
+
+    def test_other_ways_to_write_an_address_are_not_read(self):
+        for place in ("0x7f.1:443", "2130706433:443", "127.1:443", "0177.0.0.1:443", "[::1]:443", "a@b:443", "a:0", "a:70000", ":443", "a b:443", "%s:443" % ("a" * 300), "ex\u00e4mple.com:443", "a..b:443"):
+            self.assertRegex(self.tunnel(place)[1], "^HTTP/1.1 4", place)
+        with mock.patch.object(socket, "create_connection", side_effect=AssertionError):
+            for place in ("127.1", "0x7f.1"):
+                with self.assertRaises(door.No):
+                    door.split_target(place, 443)
+
+
+if __name__ == "__main__":
+    unittest.main()

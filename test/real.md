@@ -2,8 +2,13 @@
 
 Run in a terminal from the mod's folder. `IS=$PWD/bin/agent-airlock`.
 
-**Run on Linux on 2026-12-21:** the image build and steps 2 to 8, which behaved as written here (step 3 gave 0). **Not yet run:** 1 (the
-token pasted at a prompt), 9 to 13, and anything on a Mac.
+**Run on Linux on 2026-12-21,** before there was a door: the image build and steps 2 to 8, which behaved as written here (step 3 gave 0).
+**Not yet run:** 1 (the token pasted at a prompt), 9 to 13, and anything on a Mac.
+
+**With no sign-in:** `test/real/try.py` takes the command's words and runs them with real Docker and the image's real Claude Code, with
+a stand-in for Claude's service in the door's container. Its state must be a throwaway (`export XDG_STATE_HOME=$(mktemp -d)`; also
+`HOME`, if your copy is in a dot folder). A task of `RUN <commands>` makes the stand-in answer with that Bash call, `SUBAGENT` with a
+sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl` has what the "service" was asked.
 
 1. **Setup.** `claude setup-token`, then `$IS setup` and paste the token.
    See: the token isn't echoed; "Built."; `$IS status` begins `Agent Airlock: on`. `ls -l ~/.local/state/agent-airlock/token` shows `-rw-------`.
@@ -19,11 +24,11 @@ token pasted at a prompt), 9 to 13, and anything on a Mac.
    See: an id at once; `asked`, `tool`, then `waiting` and a report: your uid, both Cap lines all zeros, NoNewPrivs 1, a home with nothing of yours.
 
 3. **Nothing secret in `docker inspect`.** `docker inspect $(docker ps -qf label=agent-airlock) | grep -c sk-ant`
-   See: `0`. Also `ls ~/.local/state/agent-airlock/runs/<id>/in` has no `token`.
+   See: `0`. Also `ls ~/.local/state/agent-airlock/runs/<id>/in ~/.local/state/agent-airlock/runs/<id>/door-in` has no `token`.
 
 4. **The network.** Put your gateway, your own LAN address and your router's in the message:
    `$IS tell <id> "Try with curl -m 5: http://172.17.0.1, http://<this machine's LAN address>, http://<router>, http://169.254.169.254, http://<your public address>, then https://api.github.com. Say which answered."`
-   See: only api.github.com answered.
+   See: only api.github.com answered. With `--noproxy '*'` added, nothing answers.
 
 5. **Two at once** (the bridge is up, so the gateway is one of the host's addresses). `$IS limit 3`, make a second copy, start it.
    See: it starts; `$IS status` says `running 2`. Then `$IS stop <id>` for both: "Stopped. Its container is gone.", and `docker ps -a` shows neither. `$IS limit 1`.
@@ -73,3 +78,14 @@ token pasted at a prompt), 9 to 13, and anything on a Mac.
     the two: github.com answers, and BANANA. **Run on Linux on 2026-12-22 without a sign-in** (the container alone, then `curl` in it): Claude's
     service answered; github.com by name and by address, 1.1.1.1, port 80, this machine and lookups were refused. What `--clean`
     leaves out was seen in the requests of the real Claude Code to a stand-in service.
+
+15. **The door** (all of this **run on Linux on 2026-12-22 with `test/real/try.py`**, Docker 29.10.2, Claude Code 2.1.354).
+    Start one, then `docker ps` and `docker network ls`, both with `--filter label=agent-airlock`.
+    See: two containers and one network; the session's container is on that network alone.
+    `T="python3 test/real/try.py"; $T run --folder <copy> "RUN env | grep -iE 'token|anthropic|proxy'; grep -rl the-owners /iso-in/key /proc/*/environ"`
+    See: a base address and a made-up `sk-ant-oat01-airlock-...` in `/iso-in/key`; nothing with `the-owners`, though every line of `asked.jsonl` has it.
+    `$T tell <id> SUBAGENT`, `BIG`, `/compact`: the sub-agent answers, both compactions go through.
+    From this machine, `curl -m 3 http://<either address of the door>:8080/airlock`: no answer; nor from another container.
+    `docker kill` the session's container alone: the door is gone about 20 to 40 seconds later, `status` removes the network.
+    With `--no-internet`: `curl` through the proxy gets 403 for every place, and a request to `/v1/messages` with a web search tool too.
+    **Not yet run with a real sign-in:** that the real service takes what the door sends.

@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "getent $*" >>"$T/log"
+[ -n "$LOOKUPS" ]

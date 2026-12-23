@@ -95,6 +95,10 @@ class Case(unittest.TestCase):
     def run_dir(self, ref, *parts):
         return os.path.join(self.state, "runs", ref, *parts)
 
+    def left(self, *kinds):
+        """How many containers (c-*), doors (d-*) or networks (n-*) the stand-in still has."""
+        return sum(len(glob.glob(os.path.join(self.tmp, "docker", k + ".json"))) for k in kinds)
+
     def lines(self, r):
         return [json.loads(x) for x in r.stdout.splitlines()]
 
@@ -121,7 +125,7 @@ class Setup(Case):
         self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
         self.assertNotIn(TOKEN, self.read(os.path.join(self.tmp, "docker", "calls.jsonl")))
         self.assertEqual(json.loads(self.read(os.path.join(self.tmp, "docker", "context.json"))),
-                         ["Dockerfile", "entry.sh", "firewall.sh", "inside.py"])
+                         ["Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py"])
 
     def test_token_out_of_the_whole_output_of_setup_token(self):
         wrapped = "\x1b[32m\u2713\x1b[0m Created\n Your OAuth token (valid for 1 year):\n\n %s\n %s\n\n Store this token securely.\n" % (TOKEN[:30], TOKEN[30:])
@@ -172,7 +176,10 @@ class Container(Case):
         self.assertEqual(of("--cap-drop"), ["ALL"])
         self.assertEqual(of("--cap-add"), ["NET_ADMIN", "NET_RAW", "CHOWN", "SETUID", "SETGID", "SETPCAP"])
         self.assertEqual(of("--security-opt"), ["no-new-privileges", "apparmor=docker-default"])
-        self.assertEqual(of("--network"), ["bridge"])
+        net = [n for n in of("--network")]
+        self.assertEqual(len(net), 1)
+        self.assertRegex(net[0], r"^agent-airlock-[0-9a-f]{20}-net$")
+        self.assertEqual([c[:3] for c in self.calls("network")][0], ["network", "create", "--internal"])
         self.assertEqual(of("--runtime"), ["runc"])
         self.assertEqual(of("--restart"), ["no"])
         self.assertEqual(of("--memory"), ["8g"])
@@ -180,7 +187,7 @@ class Container(Case):
         self.assertEqual(of("--pids-limit"), ["1024"])
         self.assertEqual(of("--cpus"), ["2"])
         self.assertEqual((of("--cpu-shares"), of("--blkio-weight")), (["64"], ["10"]), "it gives way to what else runs")
-        self.assertEqual(of("--dns"), ["1.1.1.1", "9.9.9.9"])
+        self.assertEqual(of("--dns"), ["127.0.0.1"], "no lookups in there")
         self.assertEqual(of("--log-driver"), ["none"])
         self.assertIn("net.ipv6.conf.all.disable_ipv6=1", of("--sysctl"))
         self.assertEqual(sorted(t.split(":")[0] for t in of("--tmpfs")), ["/iso-home", "/run", "/tmp", "/var/tmp"])
@@ -196,7 +203,8 @@ class Container(Case):
             "type=bind,src=%s,dst=%s,readonly" % (other, other),
         ] + ["type=bind,src=%s/.git/%s,dst=%s/.git/%s,readonly" % (folder, g, folder, g) for g in ("config", "hooks", "info")])
         env = dict(v.split("=", 1) for v in of("-e"))
-        self.assertEqual(env["ISO_HOST_ADDRS"], "172.17.0.1,192.168.1.20")
+        self.assertEqual(env["ISO_HOST_ADDRS"], "172.17.0.1,172.30.0.1,192.168.1.20", "its address on the session's network too")
+        self.assertEqual((env["ISO_DOOR"], env["ISO_NET"]), ("172.30.0.2:8080", "internet"))
         self.assertEqual(env["ISO_PUBLIC_ADDRS"], "203.0.113.7")
         self.assertEqual(env["HTTPS_PROXY"], "")
         self.assertEqual(int(env["ISO_END"]) - int(env["ISO_WARN"]), 600)
@@ -205,25 +213,64 @@ class Container(Case):
         self.assertNotIn(TOKEN, everything)
         self.assertNotIn("SECRET-TASK", everything)
         self.assertNotIn("docker.sock", everything)
-        self.assertFalse(os.path.exists(os.path.join(d, "in", "token")), "the token's file goes once it is read")
+        for folder in ("in", "out", "door-out"):
+            for f in glob.glob(os.path.join(d, folder, "**"), recursive=True):
+                if os.path.isfile(f):
+                    self.assertNotIn(TOKEN, self.read(f), "never where the session could look")
+        self.assertFalse(os.path.exists(os.path.join(d, "door-in", "token")), "the token's file goes once the door read it")
         self.assertEqual(self.read(os.path.join(d, "in", "inbox", "000001")), "SECRET-TASK")
+
+    def test_every_flag_of_the_door(self):
+        self.setup_done()
+        folder = self.copy()
+        ref = self.start(folder)["ref"]
+        [a] = self.calls("create")
+        of = lambda flag: [v for f, v in zip(a, a[1:]) if f == flag]
+        for flag in ("--rm", "--init", "--read-only"):
+            self.assertIn(flag, a)
+        self.assertEqual(of("--cap-drop"), ["ALL"])
+        self.assertEqual(of("--cap-add"), ["NET_ADMIN", "NET_RAW", "SETUID", "SETGID", "SETPCAP"])
+        self.assertEqual(of("--security-opt"), ["no-new-privileges", "apparmor=docker-default"])
+        self.assertEqual(of("--network"), ["bridge"])
+        self.assertIn("net.ipv4.ip_forward=0", of("--sysctl"))
+        self.assertIn("/run/iso/pid", of("--health-cmd")[0])
+        d = self.run_dir(ref)
+        self.assertEqual(of("--mount"), [
+            "type=bind,src=%s/door-in,dst=/iso-in,readonly" % d, "type=bind,src=%s/door-out,dst=/iso-out" % d,
+            "type=bind,src=%s/door-in/resolv.conf,dst=/etc/resolv.conf,readonly" % d], "nothing of the session's folder")
+        env = dict(v.split("=", 1) for v in of("-e"))
+        self.assertEqual((env["ISO_NET"], env["ISO_DOOR_PORT"], env["ISO_NET_GATEWAY"]), ("internet", "8080", "172.30.0.1"))
+        self.assertEqual((env["ISO_HOST_ADDRS"], env["ISO_PUBLIC_ADDRS"]), ("172.17.0.1,192.168.1.20", "203.0.113.7"))
+        key = self.read(os.path.join(d, "in", "key")).strip()
+        self.assertGreater(len(key), 60)
+        self.assertEqual(self.read(os.path.join(d, "door-in", "key")).strip(), key)
+        self.assertNotIn(key, json.dumps(self.calls()))
+        self.assertEqual(a[-1], "door")
+        self.assertEqual(self.calls("run")[0][-1], "session")
+        self.assertEqual([c for c in self.calls("network") if c[1] == "connect"], [["network", "connect", of("--name")[0][:-5] + "-net", of("--name")[0]]])
+        self.assertEqual(self.left("d-*", "n-*"), 2)
+        self.cmd("stop", ref)
+        self.assertEqual(self.left("c-*", "d-*", "n-*"), 0, "they go with the session")
 
     def test_no_internet_and_a_clean_start(self):
         self.setup_done()
         shut = self.start(self.copy("shut"), "x", "--no-internet", "--clean")
         self.assertEqual((shut["network"], shut["clean"]), ("claude", True))
-        a = self.calls("run")[0]
-        of = lambda flag, a=a: [v for f, v in zip(a, a[1:]) if f == flag]
-        env = dict(v.split("=", 1) for v in of("-e"))
-        self.assertEqual((env["ISO_NET"], env["ISO_CLAUDE_ADDRS"], env["ISO_CLEAN"], env["ISO_PUBLIC_ADDRS"]), ("claude", "160.79.104.10", "1", ""))
-        self.assertEqual(of("--add-host"), ["api.anthropic.com:160.79.104.10"])
-        self.assertEqual(of("--dns"), ["127.0.0.1"])
+        both = lambda n: [dict(v.split("=", 1) for f, v in zip(a, a[1:]) if f == "-e") for a in (self.calls("create")[n], self.calls("run")[n])]
+        door, env = both(0)
+        self.assertEqual((door["ISO_NET"], door["ISO_CLAUDE_ADDRS"], door["ISO_PUBLIC_ADDRS"]), ("none", "160.79.104.10", ""))
+        self.assertEqual((env["ISO_NET"], env["ISO_CLEAN"]), ("none", "1"))
+        a = self.calls("create")[0]
+        self.assertEqual([v for f, v in zip(a, a[1:]) if f == "--add-host"], ["api.anthropic.com:160.79.104.10"])
+        self.assertEqual(self.read(self.run_dir(shut["ref"], "door-in", "resolv.conf")), "nameserver 127.0.0.1\n")
         self.assertIn("no internet, clean start, stops at", self.cmd("status").stdout)
         self.cmd("limit", "3")
         open_ = self.start(self.copy("open"), "x")
         self.assertEqual((open_["network"], "clean" in open_), ("internet", False))
-        env = dict(v.split("=", 1) for v in of("-e", self.calls("run")[1]))
-        self.assertFalse({"ISO_NET", "ISO_CLAUDE_ADDRS", "ISO_CLEAN"} & set(env))
+        door, env = both(1)
+        self.assertEqual((door["ISO_NET"], env["ISO_NET"]), ("internet", "internet"))
+        self.assertFalse({"ISO_CLAUDE_ADDRS", "ISO_CLEAN"} & (set(env) | set(door)))
+        self.assertEqual(self.read(self.run_dir(open_["ref"], "door-in", "resolv.conf")), "nameserver 1.1.1.1\nnameserver 9.9.9.9\n")
 
     def test_no_internet_is_refused_where_claude_has_no_public_address(self):
         self.setup_done()
@@ -244,11 +291,14 @@ class Container(Case):
         folder = self.copy()
         for env, words in (({"FAKE_EXTRA_MOUNT": "1"}, "unasked mount at /var/run/docker.sock"),
                            ({"FAKE_READY": "fail: firewall: a try at the gateway 172.17.0.1 wasn't refused"}, "wasn't refused"),
+                           ({"FAKE_DOOR_READY": "fail: firewall: a try at the gateway 172.17.0.1 wasn't refused"}, "door didn't start: fail"),
+                           ({"FAKE_NO_NETWORK": "1"}, "couldn't make the session's network"),
+                           ({"FAKE_OPEN_NETWORK": "1"}, "network isn't as asked"),
                            ({"FAKE_RUN_FAILS": "1"}, "no space left")):
             r = self.cmd("run", "--folder", folder, stdin="x", code=1, **env)
             self.assertIn(words, r.stderr)
             self.assertEqual(os.listdir(os.path.join(self.state, "runs")), [])
-            self.assertEqual(glob.glob(os.path.join(self.tmp, "docker", "c-*.json")), [])
+            self.assertEqual(self.left("c-*", "d-*", "n-*"), 0)
 
     def test_docker_it_cannot_keep_a_session_in(self):
         self.setup_done()
@@ -692,7 +742,7 @@ class Recorded(Case):
         self.exit(code)
         rows = self.lines(self.watch("--json", code=exit_status))
         self.assertEqual(rows[-2]["cause"], cause)
-        self.assertEqual(glob.glob(os.path.join(self.tmp, "docker", "c-*.json")), [], "its container is removed")
+        self.assertEqual(self.left("c-*", "d-*", "n-*"), 0, "its container, door and network are removed")
         return rows
 
     def test_ended_at_its_time(self):
@@ -753,7 +803,9 @@ class Whole(Case):
             return found
 
         plain = argv()
-        self.assertEqual(plain[plain.index("--disallowedTools") + 1:], ["AskUserQuestion"])
+        at = plain.index("--disallowedTools")
+        self.assertEqual(plain[at + 1:at + 3], ["AskUserQuestion", "--append-system-prompt"])
+        self.assertIn("HTTPS_PROXY", plain[at + 3])
         self.cmd("limit", "5")
         shut = argv("--no-internet")
         at = shut.index("--disallowedTools")
@@ -767,7 +819,12 @@ class Whole(Case):
         ref = self.begin()
         self.said(ref, '"result"')
         claude = json.loads(self.read(os.path.join(self.tmp, "docker", "claude.json")))
-        self.assertEqual(claude["token"], TOKEN)
+        key = self.read(self.run_dir(ref, "in", "key")).strip()
+        self.assertEqual(claude["token"], key, "a made-up one")
+        self.assertNotIn(TOKEN, json.dumps(claude))
+        env = claude["env"]
+        self.assertEqual((env["ANTHROPIC_BASE_URL"], env["HTTPS_PROXY"], env["http_proxy"]), ("http://172.30.0.2:8080",) * 3)
+        self.assertIn("172.30.0.2", env["NO_PROXY"])
         self.assertEqual(claude["iso_env"], [])
         self.assertEqual(claude["cwd"], self.folder)
         for flag in ("-p", "stream-json", "--verbose", "--dangerously-skip-permissions"):
@@ -845,14 +902,15 @@ class Whole(Case):
 class Firewall(unittest.TestCase):
     """image/firewall.sh with stand-in network tools: which rules, in what order, and when it gives up."""
 
-    def fire(self, counted, hosts="172.17.0.1,192.168.1.20", mode="internet", claude="160.79.104.10", rest="1"):
+    def fire(self, counted, hosts="172.17.0.1,192.168.1.20", mode="internet", claude="160.79.104.10", rest="1", **env):
         tmp = tempfile.mkdtemp(prefix="airlock-fw-")
         self.addCleanup(shutil.rmtree, tmp)
         with open(os.path.join(tmp, "resolv"), "w") as f:
             f.write("nameserver 192.168.1.1\nnameserver 1.1.1.1\n")
         r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), mode], capture_output=True, text=True,
                            env={"ISO_FW_PATH": os.path.join(STAND_INS, "fw") + ":/usr/bin:/bin", "ISO_FW_PROC": tmp, "ISO_FW_RESOLV": os.path.join(tmp, "resolv"),
-                                "T": tmp, "COUNTED": counted, "COUNTED_REST": rest, "ISO_CLAUDE_ADDRS": claude, "ISO_HOST_ADDRS": hosts, "ISO_PUBLIC_ADDRS": "203.0.113.7", "PATH": "/usr/bin:/bin"})
+                                "T": tmp, "COUNTED": counted, "COUNTED_REST": rest, "ISO_CLAUDE_ADDRS": claude, "ISO_HOST_ADDRS": hosts, "ISO_PUBLIC_ADDRS": "203.0.113.7", "PATH": "/usr/bin:/bin",
+                                "ISO_DOOR_PORT": "8080", "ISO_NET_GATEWAY": "172.30.0.1", "ISO_DOOR": "172.30.0.2:8080", "ISO_NET": "none", "DOOR_SAYS": "airlock none", **env})
         self.assertTrue(os.path.exists(os.path.join(tmp, "log")), r.stderr)
         with open(os.path.join(tmp, "log")) as f:
             return r, f.read()
@@ -895,7 +953,44 @@ class Firewall(unittest.TestCase):
         for claude in ("", "10.0.0.5", "160.79.104.10,192.168.1.1", "api.anthropic.com", "0.0.0.0/0"):
             self.assertEqual(self.fire("iso-host", mode="claude", claude=claude)[0].returncode, 1, claude)
         r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), "open"], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stderr), (1, "iso-fw: mode is internet, claude or public, not open\n"))
+        self.assertEqual((r.returncode, r.stderr), (1, "iso-fw: mode is internet, claude, session or public, not open\n"))
+
+    def test_the_door_hears_the_session_alone(self):
+        for mode in ("internet", "claude"):
+            r, log = self.fire("iso-host", mode=mode)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual([x for x in log.splitlines() if x.startswith("iptables -A INPUT")], [
+                "iptables -A INPUT -i lo -j ACCEPT",
+                "iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+                "iptables -A INPUT -s 172.30.0.1 -j DROP",
+                "iptables -A INPUT ! -i eth0 -p tcp --dport 8080 -j ACCEPT"])
+        self.assertEqual(self.fire("iso-host", ISO_DOOR_PORT="")[0].returncode, 1)
+
+    def test_the_session_reaches_the_door_alone(self):
+        r, log = self.fire("none", mode="session", hosts="172.17.0.1,172.30.0.1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([x for x in log.splitlines() if x.startswith("iptables -A OUTPUT")], [
+            "iptables -A OUTPUT -d 127.0.0.11 -j REJECT --reject-with icmp-admin-prohibited",
+            "iptables -A OUTPUT -o lo -j ACCEPT",
+            "iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            "iptables -A OUTPUT -p tcp -d 172.30.0.2 --dport 8080 -j ACCEPT",
+            "iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited"])
+        for tried in ("1.1.1.1:443", "10.255.255.254:80", "192.168.1.1:80", "169.254.169.254:80", "172.17.0.1:22", "172.30.0.1:22",
+                      "203.0.113.7:443", "172.30.0.2:9"):
+            self.assertIn("http://%s/" % tried, log)
+        self.assertIn("getent ahostsv4 example.com", log)
+
+    def test_the_session_does_not_start_when_a_try_gets_through_or_the_door_is_silent(self):
+        for env, words in (({"CONNECTS": "1.1.1.1:443"}, "the internet 1.1.1.1:443 wasn't refused"),
+                           ({"CONNECTS": "172.17.0.1:22"}, "the host's address 172.17.0.1:22 wasn't refused"),
+                           ({"CONNECTS": "192.168.1.1:80"}, "the home network 192.168.1.1:80 wasn't refused"),
+                           ({"LOOKUPS": "1"}, "the name example.com could be looked up"),
+                           ({"DOOR_SAYS": ""}, "the door didn't answer"),
+                           ({"DOOR_SAYS": "airlock internet"}, "the door didn't answer as it should"),
+                           ({"ISO_DOOR": ""}, "no door")):
+            r = self.fire("none", mode="session", **env)[0]
+            self.assertEqual(r.returncode, 1, env)
+            self.assertIn(words, r.stderr)
 
     def test_not_refused_does_not_start(self):
         r, _ = self.fire("none")

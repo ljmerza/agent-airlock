@@ -11,6 +11,7 @@ import os
 import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -25,7 +26,9 @@ LINE_MAX = 4 * 1024 * 1024
 PATCH_MAX = 20 * 1024 * 1024
 NEW_FILE_MAX = 1024 * 1024
 NEW_FILES_MAX = 200
-# Said to the agent where there is no internet, so that it doesn't try for long.
+# Said to the agent of what it can reach, so that it doesn't try for long.
+WITH_INTERNET = ("From this container the internet is reached through the proxy named in HTTPS_PROXY and HTTP_PROXY, and no other way: a tool that "
+                 "doesn't use it can't connect, and names can't be looked up directly.")
 NO_INTERNET = ("This session has no internet: nothing but Claude's own service can be reached, and there are no name lookups. "
                "Web search, downloads and package installs can't work here, so don't try them. Work with what is in the "
                "folder and on this machine, and say in your report what you were missing.")
@@ -157,6 +160,18 @@ def kill_all(proc):
     proc.wait()
 
 
+def hold(door):
+    """A connection kept open to the door as long as this program lives: the door ends by itself some time after it goes."""
+    try:
+        host, port = door.split(":")
+        s = socket.create_connection((host, int(port)), timeout=10)
+        s.sendall(b"GET /airlock/hold HTTP/1.1\r\nhost: door\r\n\r\n")
+        s.recv(1024)
+        return s
+    except OSError:
+        return None
+
+
 def run():
     try:  # not dumpable: what it runs can't trace this process or reach its open files
         import ctypes
@@ -172,22 +187,27 @@ def run():
             return EXIT_STOP
         time.sleep(0.1)
     setup_home(folders)
-    with open(os.path.join(IN, "token"), encoding="ascii") as f:
-        token = f.read().strip()
+    with open(os.path.join(IN, "key"), encoding="ascii") as f:
+        key = f.read().strip()  # made up, for this session's door alone: the owner's sign-in is never in here
+    door = os.environ["ISO_DOOR"]
+    held = hold(door)
     events = Events(os.path.join(OUT, "events.jsonl"))
     args = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
-    shut = os.environ.get("ISO_NET") == "claude"
-    if shut:  # Claude's service would search and read the web for it: those tools go too
+    if os.environ.get("ISO_NET") == "none":  # Claude's service would search and read the web for it: those tools go too
         args += ["WebSearch", "WebFetch", "--append-system-prompt", NO_INTERNET]
+    else:
+        args += ["--append-system-prompt", WITH_INTERNET]
     if os.environ.get("ISO_CLEAN") == "1":  # none of the folder's CLAUDE.md, rules, settings, hooks, skills, agents, MCP servers
         args += ["--setting-sources", "user", "--strict-mcp-config"]
     for p in folders[1:]:
         args += ["--add-dir", p]
     errors = tempfile.TemporaryFile()
-    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token, DISABLE_AUTOUPDATER="1")
-    if shut:
-        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+    env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=key, ANTHROPIC_BASE_URL="http://" + door, DISABLE_AUTOUPDATER="1",
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", NODE_USE_ENV_PROXY="1")
+    for n, v in (("HTTPS_PROXY", "http://" + door), ("HTTP_PROXY", "http://" + door),
+                 ("NO_PROXY", "localhost,127.0.0.1,::1," + door.split(":")[0])):
+        env[n] = env[n.lower()] = v
     for k in [k for k in env if k.startswith("ISO_")]:
         del env[k]
     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
@@ -245,9 +265,11 @@ def run():
     kill_all(proc)
     errors.seek(0, os.SEEK_END)
     errors.seek(max(0, errors.tell() - 2000))
-    said = errors.read().decode("utf-8", "replace").replace(token, "[token]")
+    said = errors.read().decode("utf-8", "replace").replace(key, "[token]")
     take_patch(cwd, os.environ.get("ISO_BASE", ""), OUT)
     write_new(os.path.join(OUT, "end.json"), json.dumps({"code": code, "stderr": said}).encode())
+    if held:
+        held.close()
     return why
 
 

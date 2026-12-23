@@ -4,8 +4,9 @@ Agent Airlock is a Claude Code mod that lets a session start, follow, message an
 in a Docker container on this machine, which can change one folder and use the internet (or not, as you or Claude choose), with nobody asking it for
 permission.
 
-It needs Claude Code, Docker, Python 3 and git, on Linux or a Mac. No server, daemon or app: no process of its own
-stays running. Each call of its command does its work and exits.
+It needs Claude Code, Docker, Python 3 and git, on Linux or a Mac. No server, daemon or app: each call of its command does
+its work and exits, and all that runs meanwhile is a session's two containers: its own, and [the door](#the-door) beside it,
+started and removed with it.
 
 ## Setup
 
@@ -125,11 +126,27 @@ choose which), or you do: say so when you ask for a session, or use `--no-intern
 - **A clean start.** The project tells it nothing: its CLAUDE.md files, rules, settings, hooks, skills, agents and MCP servers aren't
   used, though it can still read them as files. For a fresh opinion. Your own were never in there, with or without this.
 
-**What no internet doesn't stop.** The address let through (that of `api.anthropic.com`, looked up on your machine at the start, port
-443) also answers for Anthropic's other sites, such as claude.ai. The session can read its own sign-in token, so one that sets out to could
-ask Claude's service to search the web for it, or leave data in an account there. It keeps an agent from looking things up; it is not a
-wall against one that is set on getting round it. If that address changes while a session runs, the session loses Claude and
+[The door](#the-door) holds this, not the agent's good will: it passes nothing but messages to Claude, and refuses one that would have
+Claude's service reach the web for it (web search, page reading, code execution, MCP servers, pictures or documents by web address).
+If the address of Claude's service (looked up on your machine at the start) changes while a session runs, the session loses Claude and
 nothing else opens.
+
+## The door
+
+A second small container for each session, from the same image. It holds your sign-in; the session never gets it, nor any file or
+variable with it. The session's own container is on a Docker network of its own (`--internal`) with only the door on it, and has no other
+way out. The door answers two things:
+
+- **Claude's service.** Only `POST /v1/messages` and its `count_tokens`. It drops the sign-in that came with a request (which must be the
+  made-up one this session was given), puts yours on, passes the headers it knows and streams the answer. Claude Code inside is pointed at
+  it with `ANTHROPIC_BASE_URL`.
+- **The web**, as a proxy (`HTTPS_PROXY`, `HTTP_PROXY`), as far as the session's reach goes. It looks a name up itself, and goes only to public addresses.
+
+So a session can use your Claude plan while it runs, but can't take your sign-in away with it. What it costs: **a tool that doesn't use the
+proxy variables can't connect**, and names can't be looked up directly. curl, git, npm, pip, cargo, go and most others do use them; Java
+and Maven need their own settings, and ssh, databases and anything on UDP don't work.
+
+The door goes when the session does; should nothing remove it, it ends by itself about half a minute after the session's container.
 
 ## Copies
 
@@ -177,9 +194,12 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
   be a git copy of its own with a commit: no worktree, shared or hard-linked objects, or programs on your PATH.
 - **Container:** all capabilities dropped but NET_ADMIN, NET_RAW, CHOWN, SETUID, SETGID and SETPCAP, which only the
   entry uses (Claude Code runs as your user id with none), no-new-privileges, read-only root, 8 GB, 1024 processes,
-  4 CPUs, no Docker socket. It gives way: other containers get the processor and the disk first. What Docker mounted is checked before the token goes in.
-- **Network:** internet only, public resolvers (or [no internet](#no-internet-and-a-clean-start)). Private, link-local, gateway and host addresses are refused, and so is
-  the public address your network is reached at, and IPv6. Tries at these must be refused or it doesn't start.
+  4 CPUs, no Docker socket. It gives way: other containers get the processor and the disk first. The door is held the same way, with
+  512 MB and 2 CPUs and none of your folders. What Docker made is checked before your sign-in goes into the door.
+- **Network:** only [the door](#the-door), and through it the internet (or [no internet](#no-internet-and-a-clean-start)). The door's own firewall refuses private,
+  link-local, gateway and host addresses, the public address your network is reached at, and IPv6; the session's refuses all but the
+  door. Each start proves it from inside: from the door, tries at those must be refused; from the session, tries at the internet, your
+  machine, the home network and a name must fail and the door must answer, or it doesn't start.
 - **Public address:** to learn it (not for a session with no internet), the command sends one plain GET to `https://api.ipify.org/` at a start (and every 10
   minutes while a session is watched). Set `AGENT_AIRLOCK_PUBLIC_ADDRS` (addresses with commas, or `none`) to say
   it yourself and send nothing.
@@ -192,11 +212,13 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 
 ## What to know
 
-- A session can read its own sign-in token and has the internet unless you shut it off. Give it no task or files you don't trust with that.
+- A session has the internet unless you shut it off, and can read all it was given: with the internet, it can send that anywhere.
+- It can't read your sign-in, but it can use your plan through the door for as long as it runs.
+- Each session takes one Docker network. Docker has room for about 30 of its default size; then a start says it couldn't make one.
 - A session stops on time by itself, but its container is removed and its folder is checked only by the next `watch`,
   `status`, `stop`, `tell` or `run`. **Don't use the copy before one of them said it ended.**
 - There is no disk quota: a session can fill the disk through its folder.
-- A change of your public address reaches a running session's firewall only while it is watched.
+- A change of your public address reaches the firewall of a running session's door only while it is watched.
 - The patch leaves out new files over 1 MB (they are named) and is dropped whole over 20 MB. The folder keeps all of it.
 - Rootless Docker, user-namespace remapping and a remote Docker are refused. SELinux hosts are not handled.
 - Not there: a queue of starts (`--queue`; it would have to start a session from inside `status` or `watch`, without
@@ -207,7 +229,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 ```sh
 claude plugin validate .
 claude plugin test .
-python3 -m unittest discover -s test -p '*_test.py'
+python3 -m unittest discover -s test -p '*_test.py'      # or `sh test/run.sh`: the same, side by side
 ```
 
 The mod's tests (`test/*.test.ts(x)`) run against a stand-in for the command. `claude plugin test` runs no processes,
@@ -217,8 +239,9 @@ the `command` option to that script's absolute path. `FAKE_ISO_STATE` (`on`, `of
 `FAKE_ISO_WATCH_EXIT` (`0`, `1`, `10`, `11`, `12`, `waiting`) and `FAKE_ISO_MENU` pick what it does.
 
 The command's tests (`test/command_test.py`) use a stand-in `docker` and `claude` (`test/stand-ins`) and a throwaway
-home and state folder. Nothing in them signs in or uses Docker or the network. What only real Docker shows is in
-`test/real.md`.
+home and state folder; the door's (`test/door_test.py`) a stand-in for Claude's service. Nothing in them signs in or uses Docker
+or the network. What only real Docker shows is in `test/real.md`; `test/real/try.py` runs the command there with the real Claude Code
+and no sign-in.
 
 To type-check, use the `tsconfig.json` from the header of the API's `claude-code.d.ts`, with its `include` naming that
 file and this folder's `hooks`, `types` and `test`. Once a session has loaded the mod, `tsc -p .` also works.

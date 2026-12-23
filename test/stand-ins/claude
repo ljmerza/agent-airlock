@@ -5,7 +5,7 @@ import json, os, subprocess, sys
 
 D = os.environ["FAKE_DOCKER"]
 with open(os.path.join(D, "claude.json"), "w") as f:
-    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"),
+    json.dump({"argv": sys.argv[1:], "cwd": os.getcwd(), "token": os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"), "env": dict(os.environ),
                "iso_env": [k for k in os.environ if k.startswith("ISO_")]}, f)
 
 

@@ -1,3 +1,8 @@
 #!/bin/sh
+# Stand-in: notes each try. What it says: the time a connection took (none, unless its address is $CONNECTS), or the door's answer.
 echo "curl $*" >>"$T/log"
 echo $(($(cat "$T/hits" 2>/dev/null || echo 0) + 1)) >"$T/hits"
+case "$*" in
+*/airlock) echo "$DOOR_SAYS" ;;
+*time_connect*) case "$*" in *"http://${CONNECTS:-none}/"*) printf 0.0012 ;; *) printf 0.000000 ;; esac ;;
+esac

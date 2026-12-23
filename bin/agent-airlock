@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -26,12 +27,14 @@ import uuid
 SELF = os.path.realpath(__file__)
 ROOT = os.path.dirname(os.path.dirname(SELF))
 IMAGE_DIR = os.path.join(ROOT, "image")
-IMAGE_FILES = ("Dockerfile", "entry.sh", "firewall.sh", "inside.py")
+IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py")
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 MINUTES_DEFAULT, MINUTES_MAX = 30, 240
 LIMITS = ("1", "3", "5", "10", "unlimited")
 CAPS = ("NET_ADMIN", "NET_RAW", "CHOWN", "SETUID", "SETGID", "SETPCAP")
+DOOR_CAPS = tuple(c for c in CAPS if c != "CHOWN")  # it has no home to give away
+DOOR_PORT = 8080
 # The address the host is reached at from outside (a router's NAT would turn a connection to it into one from the LAN).
 ADDRESS_SERVICE = "https://api.ipify.org/"
 CLAUDE_HOST = "api.anthropic.com"
@@ -39,6 +42,9 @@ ADDRESS_EVERY = 600
 # How long past its time the container may take to keep its work, before root inside ends it, then Docker's check.
 HARD_GRACE, CHECK_GRACE = 120, 30
 STARTING_MAX = 300
+# What a container is told is in folders its root may look into (root there has no right to pass over a mode). They are
+# in the state folder, which is the owner's alone.
+IN_MODE = 0o711
 EXIT_CLOSED, EXIT_FOUND, EXIT_TIME, EXIT_OTHER = 0, 10, 11, 12
 SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TOKEN = re.compile(r"sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}")
@@ -103,8 +109,9 @@ def load(path, default=None):
         return default
 
 
-def store(path, data):
+def store(path, data, mode=0o600):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
+    os.fchmod(fd, mode)
     with os.fdopen(fd, "wb") as f:
         f.write(data if isinstance(data, bytes) else json.dumps(data).encode())
     os.replace(tmp, path)
@@ -839,6 +846,19 @@ def container_name(ref):
     return "agent-airlock-%s" % ref.replace("-", "")[:20]
 
 
+def door_name(ref):
+    return container_name(ref) + "-door"
+
+
+def network_name(ref):
+    return container_name(ref) + "-net"
+
+
+def reach_of(r):
+    """What the session of [r] can reach: "internet" or "none" (Claude's service alone)."""
+    return "none" if r.get("network") == "claude" else "internet"
+
+
 def is_gone(error):
     """Docker saying there is no such container, and not that it can't be reached ("... no such file")."""
     return bool(re.search(r"no such (container|object)", error, re.I))
@@ -877,6 +897,7 @@ def settle(ref):
     if r.get("starting") and not os.path.exists(run_dir(ref, "in", "go")):
         # A start that was cut off before Claude Code got anything: there is nothing to keep or check.
         docker("rm", "-f", name, timeout=60)
+        close_door(ref)
         shutil.rmtree(run_dir(ref), ignore_errors=True)
         return None
     running = bool(c and (c.get("State") or {}).get("Running"))
@@ -909,7 +930,8 @@ def finish(r, c):
         gone, _, err = docker("rm", "-f", container_name(ref), timeout=60)
         if gone != 0 and not is_gone(err):
             raise Refused("Docker couldn't remove the ended container: %s" % last_line(err))
-    for n in ("token", "go"):
+    close_door(ref)
+    for n in ("key", "go"):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(d, "in", n))
     out = os.path.join(d, "out")
@@ -1003,59 +1025,89 @@ def warn_lead(minutes):
     return min(10, minutes / 3) * 60
 
 
-def run_args(r, facts, hosts, publics, claudes=()):
-    """`docker run` for [r]: every hardening flag, always in the same order. [claudes]: all it may reach, with no internet."""
+def hardened(name, r, facts, caps, limits):
+    """The flags both of a session's containers have: every hardening one, always in the same order."""
     end = r["endBy"] // 1000
-    d = run_dir(r["ref"])
-    a = ["run", "-d", "--name", container_name(r["ref"]), "--hostname", "iso", "--init", "--runtime", "runc",
-         "--network", "bridge", "--restart", "no", "--cap-drop", "ALL"]
-    for c in CAPS:
+    a = ["--name", name, "--hostname", "iso", "--init", "--runtime", "runc", "--restart", "no", "--cap-drop", "ALL"]
+    for c in caps:
         a += ["--cap-add", c]
     a += ["--security-opt", "no-new-privileges"]
     if facts["apparmor"]:
         a += ["--security-opt", "apparmor=docker-default"]
-    a += ["--read-only",
-          "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g,mode=1777",
-          "--tmpfs", "/var/tmp:rw,nosuid,nodev,size=256m,mode=1777",
-          "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=4m,mode=0755",
-          "--tmpfs", "/iso-home:rw,nosuid,nodev,size=512m,mode=0755",
-          "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "1024", "--cpus", str(min(4, facts["cpus"])),
+    a += ["--read-only", "--tmpfs", "/run:rw,nosuid,nodev,noexec,size=4m,mode=0755", *limits,
           # It gives way: other containers get the processor and the disk first.
           "--cpu-shares", "64", "--blkio-weight", "10",
           "--ulimit", "core=0", "--ulimit", "nofile=1024:1024", "--log-driver", "none",
           "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
-          # With no internet: a resolver that isn't there, so a lookup fails at once, and the one name it needs.
-          *(["--dns", "127.0.0.1"] if claudes else ["--dns", "1.1.1.1", "--dns", "9.9.9.9"]), "--dns-search", ".",
-          *(x for c in claudes for x in ("--add-host", "%s:%s" % (CLAUDE_HOST, c))),
           "--health-cmd", '[ "$(date +%%s)" -lt %d ] || kill -KILL "$(cat /run/iso/pid)"' % (end + HARD_GRACE + CHECK_GRACE),
           "--health-interval", "30s", "--health-timeout", "10s", "--health-retries", "1",
           "--label", "agent-airlock=1", "--label", "agent-airlock.ref=%s" % r["ref"],
           "--entrypoint", "/iso-image/entry.sh"]
-    env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_CWD": r["folder"],
-           "ISO_FOLDERS": json.dumps([r["folder"]] + r["reads"]), "ISO_BASE": r["base"], "ISO_END": end,
-           "ISO_WARN": int(end - warn_lead(r["minutes"])), "ISO_HARD": end + HARD_GRACE,
-           "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics)}
-    if claudes:
-        env.update(ISO_NET="claude", ISO_CLAUDE_ADDRS=",".join(claudes))
-    if r.get("clean"):
-        env["ISO_CLEAN"] = "1"
+    return a
+
+
+def env_flags(env):
     # Docker's client settings may add the host's proxy, with its password: empty it.
     for n in ("HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"):
         env[n] = env[n.lower()] = ""
-    for k, v in env.items():
-        a += ["-e", "%s=%s" % (k, v)]
+    return [x for k, v in env.items() for x in ("-e", "%s=%s" % (k, v))]
+
+
+def door_args(r, facts, hosts, publics, claudes, gateway):
+    """`docker create` for the session's door. [claudes]: all it may reach, with no internet."""
+    end = r["endBy"] // 1000
+    d = run_dir(r["ref"])
+    a = ["create", "--rm", "--network", "bridge"]
+    a += hardened(door_name(r["ref"]), r, facts, DOOR_CAPS, [
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777",
+        "--memory", "512m", "--memory-swap", "512m", "--pids-limit", "640", "--cpus", str(min(2, facts["cpus"]))])
+    a += ["--sysctl", "net.ipv4.ip_forward=0"]
+    # With no internet: the one name it needs, and (in its resolv.conf) a resolver that isn't there.
+    a += [x for c in claudes for x in ("--add-host", "%s:%s" % (CLAUDE_HOST, c))]
+    env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_HARD": end + HARD_GRACE, "ISO_NET": reach_of(r),
+           "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics), "ISO_DOOR_PORT": DOOR_PORT,
+           "ISO_NET_GATEWAY": gateway}
+    if claudes:
+        env["ISO_CLAUDE_ADDRS"] = ",".join(claudes)
+    a += env_flags(env)
+    a += ["--mount", mount(os.path.join(d, "door-in"), "/iso-in", True), "--mount", mount(os.path.join(d, "door-out"), "/iso-out", False),
+          # Its own, so that Docker doesn't put a resolver of its own there, which asks from outside the firewall.
+          "--mount", mount(os.path.join(d, "door-in", "resolv.conf"), "/etc/resolv.conf", True),
+          r["image"], "door"]
+    return a
+
+
+def run_args(r, facts, hosts, publics, door):
+    """`docker run` for [r]'s own container, whose only network is the one with its [door] (address:port) on it."""
+    end = r["endBy"] // 1000
+    d = run_dir(r["ref"])
+    a = ["run", "-d", "--network", network_name(r["ref"])]
+    a += hardened(container_name(r["ref"]), r, facts, CAPS, [
+        "--tmpfs", "/tmp:rw,nosuid,nodev,size=2g,mode=1777",
+        "--tmpfs", "/var/tmp:rw,nosuid,nodev,size=256m,mode=1777",
+        "--tmpfs", "/iso-home:rw,nosuid,nodev,size=512m,mode=0755",
+        "--memory", "8g", "--memory-swap", "8g", "--pids-limit", "1024", "--cpus", str(min(4, facts["cpus"])),
+        # A resolver that isn't there, so a lookup fails at once.
+        "--dns", "127.0.0.1", "--dns-search", "."])
+    env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_CWD": r["folder"],
+           "ISO_FOLDERS": json.dumps([r["folder"]] + r["reads"]), "ISO_BASE": r["base"], "ISO_END": end,
+           "ISO_WARN": int(end - warn_lead(r["minutes"])), "ISO_HARD": end + HARD_GRACE, "ISO_NET": reach_of(r),
+           "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics), "ISO_DOOR": door}
+    if r.get("clean"):
+        env["ISO_CLEAN"] = "1"
+    a += env_flags(env)
     a += ["--mount", mount(os.path.join(d, "in"), "/iso-in", True), "--mount", mount(os.path.join(d, "out"), "/iso-out", False),
           "--mount", mount(r["folder"], r["folder"], False)]
     for p in r["reads"]:
         a += ["--mount", mount(p, p, True)]
     for g in r["guards"]:
         a += ["--mount", mount(g, g, True)]
-    a += ["-w", r["folder"], r["image"]]
+    a += ["-w", r["folder"], r["image"], "session"]
     return a
 
 
-def mount_problems(args, c):
-    """The differences between what Docker mounted and what was asked."""
+def mount_problems(args, c, networks):
+    """The differences between what Docker made and what was asked: the mounts, the rights, the [networks] it is on."""
     want = {}
     for flag, value in zip(args, args[1:]):
         if flag == "--mount":
@@ -1074,11 +1126,85 @@ def mount_problems(args, c):
         problems.append("privileged")
     if host.get("ReadonlyRootfs") is not True:
         problems.append("the root file system is writable")
-    if sorted(x.replace("CAP_", "") for x in host.get("CapAdd") or []) != sorted(CAPS):
+    asked = [v for f, v in zip(args, args[1:]) if f == "--cap-add"]
+    if sorted(x.replace("CAP_", "") for x in host.get("CapAdd") or []) != sorted(asked):
         problems.append("the capabilities aren't as asked")
     if not any(str(o).startswith("no-new-privileges") for o in host.get("SecurityOpt") or []):
         problems.append("no-new-privileges is missing")
+    if set((c.get("NetworkSettings") or {}).get("Networks") or {}) != set(networks):
+        problems.append("its networks aren't as asked")
     return problems
+
+
+def open_door(r, facts, hosts, publics, claudes, sign_in=True):
+    """Makes the session's network and its door, and gives the door the sign-in (unless there is to be none) once it
+    checked out. Returns (the door's address:port, this machine's address on that network)."""
+    ref = r["ref"]
+    d, name, net = run_dir(ref), door_name(ref), network_name(ref)
+    code, _, err = docker("network", "create", "--internal", "--driver", "bridge", "--label", "agent-airlock=1",
+                          "--label", "agent-airlock.ref=%s" % ref, net, timeout=60)
+    if code != 0:
+        raise Refused("Docker couldn't make the session's network: %s" % last_line(err))
+    code, text, err = docker("network", "inspect", net, timeout=30)
+    try:
+        n = json.loads(text)[0]
+        inside_only, gateway = n["Internal"], n["IPAM"]["Config"][0].get("Gateway", "").split("/")[0]
+    except (ValueError, LookupError, TypeError):
+        raise Refused("Docker's answer about the session's network couldn't be read: %s" % last_line(err))
+    if inside_only is not True or not IPV4.match(gateway):
+        raise Refused("The session's network isn't as asked.")
+    os.mkdir(os.path.join(d, "door-in"), IN_MODE)
+    os.chmod(os.path.join(d, "door-in"), IN_MODE)
+    os.mkdir(os.path.join(d, "door-out"), 0o700)
+    store(os.path.join(d, "door-in", "door.json"), {"reach": reach_of(r), "service": sign_in})
+    store(os.path.join(d, "door-in", "resolv.conf"),
+          b"nameserver 127.0.0.1\n" if claudes else b"nameserver 1.1.1.1\nnameserver 9.9.9.9\n", 0o644)
+    args = door_args(r, facts, hosts, publics, claudes, gateway)
+    for step in (args, ["network", "connect", net, name], ["start", name]):
+        code, _, err = docker(*step, timeout=120)
+        if code != 0:
+            raise Refused("Docker couldn't start the session's door: %s" % last_line(err))
+    ready = wait_file(os.path.join(d, "door-out", "ready"), name, 60)
+    if ready != "ok":
+        raise Refused("The session's door didn't start: %s." % clean(ready or "it stopped, or took too long"))
+    c = inspect(name) or {}
+    problems = mount_problems(args, c, ["bridge", net])
+    if problems:
+        raise Refused("The session's door wasn't as asked: %s." % "; ".join(problems))
+    address = c["NetworkSettings"]["Networks"][net].get("IPAddress", "")
+    if not IPV4.match(address):
+        raise Refused("The session's door has no address.")
+    # Made up, and good at this door alone: it keeps anyone else on this machine from using it.
+    key = "sk-ant-oat01-airlock-%s" % secrets.token_urlsafe(48)
+    for p in ("in", "door-in"):
+        store(os.path.join(d, p, "key"), (key + "\n").encode())
+    if sign_in:
+        # Only a door that checked out gets it, by a file that goes away once it is read.
+        store(os.path.join(d, "door-in", "token"), (token() + "\n").encode())
+    store(os.path.join(d, "door-in", "go"), b"go\n")
+    opened = wait_file(os.path.join(d, "door-out", "open"), name, 30)
+    with contextlib.suppress(OSError):
+        os.unlink(os.path.join(d, "door-in", "token"))
+    if opened != "ok":
+        raise Refused("The session's door didn't open.")
+    return "%s:%d" % (address, DOOR_PORT), gateway
+
+
+def close_door(ref):
+    """Removes the door and the network of a session whose container is gone. None there is no failure."""
+    name, net = door_name(ref), network_name(ref)
+    with contextlib.suppress(OSError):
+        os.unlink(run_dir(ref, "door-in", "token"))
+    docker("stop", "-t", "5", name, timeout=30)
+    code, _, err = docker("rm", "-f", name, timeout=60)
+    if code != 0 and not is_gone(err) and "already in progress" not in err:
+        raise Refused("Docker couldn't remove the session's door (`docker rm -f %s`): %s" % (name, last_line(err)))
+    for _ in range(5):  # Docker may need a moment to take the door off it
+        code, _, err = docker("network", "rm", net, timeout=60)
+        if code == 0 or re.search(r"not found|no such network", err, re.I):
+            return
+        time.sleep(0.5)
+    sys.stderr.write("agent-airlock: Docker kept the network %s: %s\n" % (net, last_line(err)))
 
 
 def wait_file(path, name, seconds):
@@ -1119,7 +1245,7 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
     facts = docker_facts()
     hosts = host_addresses()
     claudes = claude_addresses() if shut else []
-    publics = [] if shut else public_addresses()  # shut, everything is refused: nothing to learn, and nobody to ask
+    publics = [] if shut else public_addresses()  # shut, all but Claude is refused: nothing to learn, and nobody to ask
     ref = str(uuid.uuid4())
     d = run_dir(ref)
     with locked(state("lock")):
@@ -1151,30 +1277,31 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
             r["copy"] = made[0]
         for p in (d, os.path.join(d, "in"), os.path.join(d, "in", "inbox"), os.path.join(d, "out")):
             os.mkdir(p, 0o700)
+        os.chmod(os.path.join(d, "in"), IN_MODE)  # past the umask
         save_run(r)  # holds the place and the folder
     name = container_name(ref)
     try:
         snapshot(folder, os.path.join(d, "snapshot"))
         store(os.path.join(d, "in", "inbox", "000001"), task.encode())
-        args = run_args(r, facts, hosts, publics, claudes)
+        door, gateway = open_door(r, facts, hosts, publics, claudes)
+        args = run_args(r, facts, sorted({*hosts, gateway}), publics, door)
         code, _, err = docker(*args, timeout=120)
         if code != 0:
             raise Refused("Docker couldn't start the session: %s" % last_line(err))
-        ready = wait_file(os.path.join(d, "out", "ready"), name, 60)
+        ready = wait_file(os.path.join(d, "out", "ready"), name, 90)
         if ready != "ok":
             raise Refused("The session's container didn't start: %s." % clean(ready or "it stopped, or took too long"))
-        problems = mount_problems(args, inspect(name) or {})
+        problems = mount_problems(args, inspect(name) or {}, [network_name(ref)])
         if problems:
             raise Refused("The container wasn't as asked: %s." % "; ".join(problems))
-        # Only a container that checked out gets the token, by a file that goes away once it is read.
-        store(os.path.join(d, "in", "token"), (token() + "\n").encode())
         store(os.path.join(d, "in", "go"), b"go\n")
         if wait_file(os.path.join(d, "out", "started"), name, 60) != "ok":
             raise Refused("Claude Code didn't start in the container.")
-        os.unlink(os.path.join(d, "in", "token"))
     except BaseException:
         with contextlib.suppress(Exception):
             docker("rm", "-f", name, timeout=60)
+        with contextlib.suppress(Exception):
+            close_door(ref)
         shutil.rmtree(d, ignore_errors=True)
         raise
     r.pop("starting")
@@ -1414,13 +1541,13 @@ class Watcher:
 
 
 def refresh_public(r, last):
-    """A public address that changed gets into the running session's firewall, while somebody follows it."""
+    """A public address that changed gets into the firewall of the running session's door, while somebody follows it."""
     try:
         now = public_addresses()
     except Refused:
         return last
     if now != last:
-        docker("exec", "-u", "0", container_name(r["ref"]), "/iso-image/firewall.sh", "public", ",".join(now), timeout=30)
+        docker("exec", "-u", "0", door_name(r["ref"]), "/iso-image/firewall.sh", "public", ",".join(now), timeout=30)
     return now
 
 
@@ -1668,7 +1795,8 @@ GUIDE = """AGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION
 
 An isolated session is a separate Claude Code in a Docker container on this machine. It can change one folder, read
 the folders you add, and use the internet (unless you shut it off, step 4). Nothing in there asks for permission. It has none of your settings, MCP
-servers, memory or CLAUDE.md. Use it for work that should run by itself, or that is risky on the real files. Start
+servers, memory or CLAUDE.md, and not the owner's sign-in. It reaches the internet through a proxy: tools that ignore
+HTTPS_PROXY (Java and Maven without settings of their own, ssh, databases, anything on UDP) just fail in there. Use it for work that should run by itself, or that is risky on the real files. Start
 one only when the owner asked for it or agreed to it in this conversation.
 
 1. It works on a git copy, never the real folder. --copy (step 4) makes it: a clone of the last commit of what is

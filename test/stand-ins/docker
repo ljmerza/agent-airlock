@@ -14,7 +14,8 @@ with open(os.path.join(D, "calls.jsonl"), "a") as f:
 
 
 def path(name):
-    return os.path.join(D, "c-" + name + ".json")
+    """A session's container is c-<name>, its door d-<name>, its network n-<name>."""
+    return os.path.join(D, ("d-" if name.endswith("-door") else "n-" if name.endswith("-net") else "c-") + name + ".json")
 
 
 def load(name):
@@ -41,6 +42,16 @@ def mounts():
         f = dict(x.split("=", 1) for x in m.split(",") if "=" in x)
         out.append({"Type": "bind", "Source": f["src"], "Destination": f["dst"], "RW": not m.endswith(",readonly")})
     return out
+
+
+def made(name, env):
+    """What `inspect` will say of a container made with these words."""
+    m = mounts()
+    if os.environ.get("FAKE_EXTRA_MOUNT"):
+        m.append({"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": True})
+    return {"mounts": m, "env": env, "args": args, "exit": None, "networks": values("--network"),
+            "host": {"Privileged": False, "ReadonlyRootfs": True, "CapAdd": ["CAP_" + x for x in values("--cap-add")],
+                     "SecurityOpt": values("--security-opt")}}
 
 
 def exit_code(name, c):
@@ -82,6 +93,38 @@ elif what == "image":
 elif what == "build":
     with open(os.path.join(D, "context.json"), "w") as f:
         json.dump(sorted(os.listdir(args[-1])), f)
+elif what == "network":
+    verb, name = args[1], args[-1]
+    if verb == "create":
+        if os.environ.get("FAKE_NO_NETWORK"):
+            sys.stderr.write("Error response from daemon: all predefined address pools have been fully subnetted\n")
+            sys.exit(1)
+        save(name, {"internal": "--internal" in args and not os.environ.get("FAKE_OPEN_NETWORK")})
+    elif verb == "inspect":
+        print(json.dumps([{"Internal": load(name)["internal"], "IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}}]))
+    elif verb == "connect":
+        c = load(name)
+        c["networks"].append(args[2])
+        save(name, c)
+    elif verb == "rm":
+        try:
+            os.unlink(path(name))
+        except OSError:
+            sys.stderr.write("Error response from daemon: network %s not found\n" % name)
+            sys.exit(1)
+elif what == "create":  # a session's door
+    name = values("--name")[0]
+    save(name, made(name, dict(v.split("=", 1) for v in values("-e"))))
+elif what == "start":
+    c = load(args[-1])
+    src = {x["Destination"]: x["Source"] for x in c["mounts"]}
+    with open(os.path.join(src["/iso-out"], "ready"), "w") as f:
+        f.write(os.environ.get("FAKE_DOOR_READY", "ok") + "\n")
+    with open(os.path.join(src["/iso-out"], "open"), "w") as f:
+        f.write("ok\n")
+elif what == "stop":
+    load(args[-1])
+    os.unlink(path(args[-1]))  # made with --rm
 elif what == "run" and "--rm" in args:  # the helper that takes a patch with no network
     src = {m["Destination"]: m["Source"] for m in mounts()}
     i = args.index("patch")
@@ -93,12 +136,8 @@ elif what == "run":
         sys.exit(125)
     name = values("--name")[0]
     env = dict(v.split("=", 1) for v in values("-e"))
-    m = mounts()
-    if os.environ.get("FAKE_EXTRA_MOUNT"):
-        m.append({"Type": "bind", "Source": "/var/run/docker.sock", "Destination": "/var/run/docker.sock", "RW": True})
-    c = {"mounts": m, "env": env, "args": args, "exit": None,
-         "host": {"Privileged": False, "ReadonlyRootfs": True, "CapAdd": ["CAP_" + x for x in values("--cap-add")],
-                  "SecurityOpt": values("--security-opt")}}
+    c = made(name, env)
+    m = c["mounts"]
     src = {x["Destination"]: x["Source"] for x in m}
     ready = os.environ.get("FAKE_READY", "ok")
     with open(os.path.join(src["/iso-out"], "ready"), "w") as f:
@@ -128,7 +167,8 @@ elif what == "inspect":
     c = load(name)
     code = exit_code(name, c)
     print(json.dumps([{"State": {"Running": code is None, "ExitCode": code or 0, "FinishedAt": "0001-01-01T00:00:00Z"},
-                       "Mounts": c["mounts"], "HostConfig": c["host"]}]))
+                       "Mounts": c["mounts"], "HostConfig": c["host"],
+                       "NetworkSettings": {"Networks": {n: {"IPAddress": "172.30.0.2"} for n in c["networks"]}}}]))
 elif what == "kill":
     end(args[-1], load(args[-1]), 137)
 elif what == "rm":
