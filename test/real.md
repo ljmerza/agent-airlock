@@ -124,3 +124,12 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     `$T run --folder <project> --copy --no-internet "RUN npm ci; python3 -m venv .venv; .venv/bin/pip install --require-hashes -r requirements.txt; echo x > /iso-packages/pip/x"`
     See: both install, "Read-only file system" for the last, and `reached: nothing but Claude`. With `--sites packages`: npm reaches nothing for them either, pip
     fetches from PyPI. A venv in `/tmp` can't run its programs (Docker mounts it so): make it in the folder.
+
+22. **A browser** (**run on Linux on 2026-12-23 with `test/real/try.py`**, x64). `$T setup --browser` (2 minutes; the image is 3.6 GB with the first), then
+    `$T run --folder <copy> --browser --sites packages "<calls>"`, the calls one on each line: `CALL Bash {"command": "..."}`,
+    `CALL mcp__browser__new_page {"url": "http://localhost:8000/page.html"}`, `CALL mcp__browser__take_screenshot {"pageId": 2, "filePath": "airlock-pictures/a.png"}`,
+    `CALL mcp__browser__navigate_page {"pageId": 2, "type": "url", "url": "https://pypi.org/project/six/"}`, the same for `https://example.com/`.
+    See: the page it serves itself and pypi.org (Chromium's TLS opening passes the door), example.com refused; both pictures in the copy, `git status`
+    clean, "nothing uncommitted" at the end. With a `.mcp.json` in the project: only `browser` is in the session's `mcp_servers`. A picture
+    outside the folder: "Access denied". With `--no-internet`: only its own page.
+    **Not yet run:** on arm64, and with the real Claude choosing the tools.

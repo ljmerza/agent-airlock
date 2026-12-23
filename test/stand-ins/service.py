@@ -5,7 +5,7 @@
 
 Each request goes to <log> as one JSON line (path, headers, the body's keys, the tools' names and types, the body).
 Words in the newest message of the person make it answer with a tool call, once: SUBAGENT (the Agent tool), RUN <command>
-(Bash), FETCH <address> (WebFetch), BIG (it says its context is nearly full, so that the next turn compacts). Anything else is answered "ok <n>"."""
+(Bash), FETCH <address> (WebFetch), CALL <tool> <json> (any tool; several lines, one after the other), BIG (it says its context is nearly full, so that the next turn compacts). Anything else is answered "ok <n>"."""
 import http.server
 import json
 import re
@@ -87,6 +87,14 @@ class Service(http.server.BaseHTTPRequestHandler):
         page = re.search(r"FETCH (\S+)", said)
         if not is_result and page and names:
             call = ("WebFetch", {"url": page.group(1), "prompt": "What is it?"})
+        # `CALL <tool> <json>` on lines of one message: one after the other.
+        texts = [words_of(m.get("content")) for m in messages]
+        asked = max([i for i, t in enumerate(texts) if re.search(r"(?m)^CALL ", t) and messages[i].get("role") == "user"] or [-1])
+        if asked >= 0 and names:
+            calls = re.findall(r"(?m)^CALL (\S+) (\{.*\})$", texts[asked])
+            done = sum(b.get("type") == "tool_result" for m in messages[asked:] if isinstance(m.get("content"), list) for b in m["content"] if isinstance(b, dict))
+            if done < len(calls):
+                call = (calls[done][0], json.loads(calls[done][1]))
         used = 990000 if "BIG" in said else 1200
         if not body.get("stream"):
             return self.plain(200, json.dumps({

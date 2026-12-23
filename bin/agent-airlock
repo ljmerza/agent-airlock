@@ -28,6 +28,7 @@ SELF = os.path.realpath(__file__)
 ROOT = os.path.dirname(os.path.dirname(SELF))
 IMAGE_DIR = os.path.join(ROOT, "image")
 IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "fetch.py", "firewall.sh", "inside.py", "until.sh")
+BROWSER_FILE = "Dockerfile.browser"
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 MINUTES_DEFAULT, MINUTES_MAX = 30, 240
@@ -325,8 +326,19 @@ def recipe():
     return h.hexdigest()
 
 
-def image_record():
-    r = load(state("image.json"))
+def browser_tag():
+    return image_tag().replace(":latest", "-browser:latest")
+
+
+def browser_recipe():
+    """What the browser's image is made of: its own file, and the session's image beneath."""
+    with open(os.path.join(IMAGE_DIR, BROWSER_FILE), "rb") as f:
+        return hashlib.sha256(f.read() + (image_record() or {}).get("id", "none").encode()).hexdigest()
+
+
+def image_record(name="image"):
+    """The image of the sessions ("image"), or the one with a browser ("browser")."""
+    r = load(state(name + ".json"))
     if isinstance(r, dict) and re.match(r"^sha256:[0-9a-f]{64}$", str(r.get("id"))):
         return r
     return None
@@ -834,6 +846,8 @@ RUNS_ON_ITS_OWN = [re.compile(p, re.I) for p in (
 AS_LINK = re.compile(r"(^|/)(\.claude(/(hooks|skills|commands|agents))?|\.git(/(hooks|info))?|\.vscode|\.devcontainer|\.idea)$", re.I)
 WATCHED = [re.compile(p, re.I) for p in (r"(^|/)(docker-)?compose[^/]*\.ya?ml$", r"(^|/)Dockerfile[^/]*$", r"\.service$",
                                          r"(^|/)\.github/workflows/.+", r"(^|/)bin/[^/]+$", r"(^|/)CLAUDE(\.local)?\.md$")]
+# What a session with a browser saved: a plain picture right in its folder is what it says. Anything else there is looked at like the rest.
+PICTURE = re.compile(r"^airlock-pictures/[^/]+\.(png|jpe?g|webp|gif)$")
 ENTRIES_MAX = 500000
 FILE_MAX = 64 * 1024 * 1024
 
@@ -965,6 +979,8 @@ def end_check(folder, snap_dir, quarantine, journal):
         if not os.path.lexists(path):
             continue
         try:
+            if PICTURE.match(rel) and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o6000:
+                continue
             if st.st_mode & 0o6000 and (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
                 say("setuid bit taken off %s" % rel)
                 os.chmod(path, st.st_mode & 0o1777)
@@ -1216,7 +1232,7 @@ def places():
     return out
 
 
-def obstacles(needs_token=True):
+def obstacles(needs_token=True, browser=False):
     """Why a start can't go now, apart from the limit."""
     why = []
     if os.getuid() == 0:
@@ -1229,6 +1245,12 @@ def obstacles(needs_token=True):
         why.append("The image %s. In a terminal: %s setup" % ("is out of date" if image else "isn't built", SELF))
     elif code == 0 and docker("image", "inspect", "-f", "{{.Id}}", image["id"], timeout=4)[0] != 0:
         why.append("The image is gone from Docker. In a terminal: %s setup" % SELF)
+    if browser:
+        have = image_record("browser")
+        if not have or have.get("recipe") != browser_recipe():
+            why.append("The image with a browser %s. In a terminal: %s setup --browser" % ("is out of date" if have else "isn't built", SELF))
+        elif code == 0 and docker("image", "inspect", "-f", "{{.Id}}", have["id"], timeout=4)[0] != 0:
+            why.append("The image with a browser is gone from Docker. In a terminal: %s setup --browser" % SELF)
     if needs_token and not token():
         why.append("No sign-in token is stored. In a terminal: %s setup" % SELF)
     return why
@@ -1292,8 +1314,21 @@ def door_args(r, facts, hosts, publics, claudes, gateway):
     a += ["--mount", mount(os.path.join(d, "door-in"), "/iso-in", True), "--mount", mount(os.path.join(d, "door-out"), "/iso-out", False),
           # Its own, so that Docker doesn't put a resolver of its own there, which asks from outside the firewall.
           "--mount", mount(os.path.join(d, "door-in", "resolv.conf"), "/etc/resolv.conf", True),
-          r["image"], "door"]
+          r.get("doorImage", r["image"]), "door"]
     return a
+
+
+def leave_out_pictures(folder):
+    """A line in the copy's own .git/info/exclude, which the session itself can't write: its pictures are then not in its
+    commits, its patch or what `copies` counts."""
+    path = os.path.join(folder, ".git", "info", "exclude")
+    line = b"/airlock-pictures/"
+    have = read_plain(path, 1024 * 1024)
+    if have is None and os.path.lexists(path):
+        return
+    if line not in (have or b"").split(b"\n"):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        store(path, (have or b"") + (b"" if not have or have.endswith(b"\n") else b"\n") + line + b"\n", 0o644)
 
 
 def run_args(r, facts, hosts, publics, door):
@@ -1316,6 +1351,8 @@ def run_args(r, facts, hosts, publics, door):
         env["ISO_SITES"] = ", ".join("%s (%s)" % (w, ", ".join(READY_SITES[w])) if w in READY_SITES else w for w in r["sites"])
     if r.get("clean"):
         env["ISO_CLEAN"] = "1"
+    if r.get("browser"):
+        env["ISO_BROWSER"] = "1"
     if r.get("packages"):
         env["ISO_PACKAGES"] = r["packages"]
     a += env_flags(env)
@@ -1452,7 +1489,7 @@ def start(folder, reads, how, task, most=None, copies_dir=None):
 
 def start_in(folder, reads, how, task, most, copies_dir, made):
     minutes, shut, sites = how["minutes"], how["network"] == "claude", how["sites"]
-    why = obstacles()
+    why = obstacles(browser=how["browser"])
     if why:
         raise Refused(" ".join(why))
     if not task.strip() or len(task.encode()) > 1024 * 1024:
@@ -1490,6 +1527,9 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
             r["network"] = "claude"
         elif sites:
             r.update(network="sites", sites=approved(sites))
+        if how["browser"]:
+            r.update(browser=True, image=image_record("browser")["id"], doorImage=r["image"])
+            leave_out_pictures(folder)
         if how["clean"]:
             r["clean"] = True
         if made:
@@ -1715,6 +1755,8 @@ def wire(r):
          "startedTime": r["startedTime"], "endBy": r["endBy"], "linger": r.get("linger", 0)}
     if r.get("sites"):
         w["sites"] = r["sites"]
+    if r.get("browser"):
+        w["browser"] = True
     if r.get("clean"):
         w["clean"] = True
     if r.get("copy"):
@@ -1725,7 +1767,7 @@ def wire(r):
 def run_line(r):
     return "%s  %s%s, %s%s, stops at %s at the latest" % (
         r["ref"], r["folder"], " (reads %s)" % ", ".join(r["reads"]) if r["reads"] else "",
-        reach_words(r), ", clean start" if r.get("clean") else "",
+        reach_words(r), (", with a browser" if r.get("browser") else "") + (", clean start" if r.get("clean") else ""),
         clock(r["endBy"]))
 
 
@@ -1767,12 +1809,12 @@ def stdin_text():
 
 # ── What a start may be told of the session itself, and presets of it ───────────────────────────
 
-CHOICES = {"--minutes": True, "--linger": True, "--no-internet": False, "--sites": True, "--clean": False}
+CHOICES = {"--minutes": True, "--linger": True, "--no-internet": False, "--sites": True, "--browser": False, "--clean": False}
 PRESET_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 
 
 def choices(flags):
-    """What the flags of CHOICES say, only what was said: minutes, linger, network ("claude", "sites"), sites, clean."""
+    """What the flags of CHOICES say, only what was said: minutes, linger, network ("claude", "sites"), sites, browser, clean."""
     said = {}
     for flag, key, least, words in (("--minutes", "minutes", 1, "from 1 to %d" % MINUTES_MAX),
                                     ("--linger", "linger", 0, "of minutes from 0 (it stays until it is stopped) to %d" % MINUTES_MAX)):
@@ -1788,14 +1830,15 @@ def choices(flags):
         said["network"] = "claude"
     elif sites:
         said.update(network="sites", sites=list(dict.fromkeys(sites)))
-    if any(k == "--clean" for k, _ in flags):
-        said["clean"] = True
+    for flag in ("--clean", "--browser"):
+        if any(k == flag for k, _ in flags):
+            said[flag[2:]] = True
     return said
 
 
 def whole(said):
     """[said] with what holds where nothing was said."""
-    return {"minutes": MINUTES_DEFAULT, "linger": LINGER_DEFAULT, "network": "internet", "sites": [], "clean": False, **said}
+    return {"minutes": MINUTES_DEFAULT, "linger": LINGER_DEFAULT, "network": "internet", "sites": [], "browser": False, "clean": False, **said}
 
 
 def narrowed(name, preset, said):
@@ -1812,6 +1855,8 @@ def narrowed(name, preset, said):
         more = [w for w in said["sites"] if not all(holds(own, n) for n in names_of([w]))]
         if more:
             no("doesn't reach %s" % ", ".join(more))
+    if said.get("browser") and not preset["browser"]:
+        no("has no browser")
     if "network" in said:
         said = {"sites": [], **said}
     return {**preset, **said}
@@ -1820,7 +1865,7 @@ def narrowed(name, preset, said):
 def load_preset(name):
     p = load(state("presets", name + ".json")) if PRESET_NAME.match(name) else None
     try:
-        if p is not None and p["network"] in ("internet", "sites", "claude") and isinstance(p["clean"], bool) and \
+        if p is not None and p["network"] in ("internet", "sites", "claude") and isinstance(p["clean"], bool) and isinstance(p["browser"], bool) and \
                 1 <= p["minutes"] <= MINUTES_MAX and 0 <= p["linger"] <= MINUTES_MAX and (p["network"] == "sites") == bool(p["sites"]):
             return p
     except (KeyError, TypeError):
@@ -1839,7 +1884,7 @@ def all_presets():
 
 
 def preset_words(p):
-    return "%d minutes, %s%s, %s" % (p["minutes"], reach_words(p), ", clean start" if p["clean"] else "",
+    return "%d minutes, %s%s%s, %s" % (p["minutes"], reach_words(p), ", with a browser" if p["browser"] else "", ", clean start" if p["clean"] else "",
                                      "ends %d min after its last word" % p["linger"] if p["linger"] else "stays until it is stopped")
 
 
@@ -2319,36 +2364,54 @@ def read_token_input():
     return found.pop()
 
 
+def build(tag, dockerfile, files, args, fresh):
+    """Builds an image from copies of [files] of the image folder; its id."""
+    with tempfile.TemporaryDirectory(dir=state_dir()) as ctx:
+        for name in files:
+            shutil.copyfile(os.path.join(IMAGE_DIR, name), os.path.join(ctx, name))
+        a = ["build", "-q", "-f", os.path.join(ctx, dockerfile)]
+        for x in args:
+            a += ["--build-arg", x]
+        code, _, err = docker(*a, "--label", "agent-airlock=1", "-t", tag, *fresh, ctx, timeout=3600)
+        if code != 0:
+            raise Refused("docker build failed: %s" % clean(" ".join(err.strip().splitlines()[-5:])))
+    code, got, err = docker("image", "inspect", "-f", "{{.Id}}", tag, timeout=30)
+    if code != 0 or not re.match(r"^sha256:[0-9a-f]{64}$", got.strip()):
+        raise Refused("Docker gave no image id: %s" % last_line(err))
+    return got.strip()
+
+
 def cmd_setup(words):
-    flags, rest = parse(words, {"--update": False})
+    flags, rest = parse(words, {"--update": False, "--browser": False})
     if rest:
         raise Usage("setup takes no words: the token is read from stdin, never from the command line")
     if os.getuid() == 0:
         raise Refused("Run it as your own user, not root.")
-    given = read_token_input()
-    if given:
-        store(state("token"), (given + "\n").encode())
-        out("The token is stored in %s (readable by you only)." % state("token"))
-    elif not token():
-        out("No token was given: none is stored yet.")
-    docker_facts()
-    with tempfile.TemporaryDirectory(dir=state_dir()) as ctx:
+    given = {k for k, _ in flags}
+    # A browser asked for later: only what is missing is done.
+    if given != {"--browser"} or obstacles():
+        said = read_token_input()
+        if said:
+            store(state("token"), (said + "\n").encode())
+            out("The token is stored in %s (readable by you only)." % state("token"))
+        elif not token():
+            out("No token was given: none is stored yet.")
+        docker_facts()
         what = recipe()
-        for name in IMAGE_FILES:
-            shutil.copyfile(os.path.join(IMAGE_DIR, name), os.path.join(ctx, name))
         out("Building the image (the first time takes a few minutes)...")
-        a = ["build", "-q", "-f", os.path.join(ctx, "Dockerfile"), "--build-arg", "ISO_UID=%d" % os.getuid(),
-             "--build-arg", "ISO_GID=%d" % os.getgid(), "--label", "agent-airlock=1", "-t", image_tag()]
-        if flags:
-            a += ["--no-cache", "--pull"]
-        code, _, err = docker(*a, ctx, timeout=1800)
-        if code != 0:
-            raise Refused("docker build failed: %s" % clean(" ".join(err.strip().splitlines()[-5:])))
-    code, got, err = docker("image", "inspect", "-f", "{{.Id}}", image_tag(), timeout=30)
-    if code != 0 or not re.match(r"^sha256:[0-9a-f]{64}$", got.strip()):
-        raise Refused("Docker gave no image id: %s" % last_line(err))
-    store(state("image.json"), {"id": got.strip(), "recipe": what})
-    out("Built." if token() else "Built. Run setup again with the token before the first session.")
+        made = build(image_tag(), "Dockerfile", IMAGE_FILES, ["ISO_UID=%d" % os.getuid(), "ISO_GID=%d" % os.getgid()],
+                     ["--no-cache", "--pull"] if "--update" in given else [])
+        store(state("image.json"), {"id": made, "recipe": what})
+        out("Built." if token() else "Built. Run setup again with the token before the first session.")
+    have = image_record("browser")
+    if "--browser" in given:
+        out("Building the image with a browser on it (about 1.5 GB more)...")
+        what = browser_recipe()
+        made = build(browser_tag(), BROWSER_FILE, [BROWSER_FILE], ["BASE=%s" % image_tag()], ["--no-cache"] if "--update" in given else [])
+        store(state("browser.json"), {"id": made, "recipe": what})
+        out("Built.")
+    elif have and have.get("recipe") != browser_recipe():
+        out("The image with a browser is out of date now: %s setup --browser" % SELF)
     return 0
 
 
@@ -2397,6 +2460,9 @@ one only when the owner asked for it or agreed to it in this conversation.
    --clean        it is told nothing by the project: its CLAUDE.md, rules, settings, hooks, skills, agents and MCP
                   servers are not used (they stay as files it can read). For a fresh opinion. The owner's own are never
                   there. Say in the task what it needs to know of the project's rules.
+   --browser      it has a browser, Chromium without a window, by an MCP server, and no other MCP server. For looking at pages it
+                  builds, or at websites. It reaches what the session reaches. Its pictures are in airlock-pictures/ in the copy,
+                  which git leaves out. %(browser)s
    Packages the owner put into the store are there without the internet: %(packages)s now. npm ci and
    pip install find them by themselves, with any reach.
    --preset <name> starts one the way the owner saved it. What you say beside it may only narrow it (less time, less reach,
@@ -2475,6 +2541,8 @@ def cmd_guide(words):
             out("A start would go now.")
     out("")
     out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none",
+                 "browser": "The image for it is built." if not obstacles(needs_token=False, browser=True) else
+                 "It can't be used now: only the owner can build its image, in a terminal: %s setup --browser" % SELF,
                  "packages": ", ".join("%d for %s" % (len(v), k) for k, v in stored().items() if v) or "none",
                  "presets": "\n".join("     " + x for x in preset_lines()) or "     none yet"})
     return 0
@@ -2485,13 +2553,15 @@ COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_
             "copies": cmd_copies}
 
 USAGE = """usage: agent-airlock <command>
-  setup [--update]   store the token `claude setup-token` prints (read from stdin) and build the image
+  setup [--update] [--browser]   store the token `claude setup-token` prints (read from stdin) and build the image;
+                     --browser: a second one too, with Chromium, for `run --browser`
   status             what is missing, what runs, what ended with work uncommitted
   guide              how to make the git copy, write the task, follow it and take the work back
   run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N]
-      [--no-internet | --sites <list>] [--clean] [--preset <name>] [--json] [--] "<task>"
+      [--no-internet | --sites <list>] [--browser] [--clean] [--preset <name>] [--json] [--] "<task>"
                      --no-internet: it reaches nothing but Claude; --sites: only these websites (github.com,*.npmjs.org, or
-                     the ready lists packages and github), of those `sites` holds; --clean: none of the project's own instructions;
+                     the ready lists packages and github), of those `sites` holds; --browser: with Chromium and its
+                     DevTools MCP server; --clean: none of the project's own instructions;
                      --linger: the minutes it stays after its last word with nothing further told (10; 0: until stopped);
                      the task from stdin if not given; --copy works on a clone it makes, not on <dir>
   copies             the copies --copy made, how large each is and whether its work is back
@@ -2504,7 +2574,7 @@ USAGE = """usage: agent-airlock <command>
   limit [1|3|5|10|unlimited]   how many may run at once
   packages | packages fill <project> | packages empty
                      the store of npm and pip packages every session can read: fill fetches what a project's lock files name
-  preset save <name> [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] | preset [list] | preset show <name> | preset remove <name>
+  preset save <name> [--minutes N] [--linger N] [--no-internet | --sites <list>] [--browser] [--clean] | preset [list] | preset show <name> | preset remove <name>
                          ways to start one, for `run --preset <name>`; what is said beside it may only narrow it
   sites [show] | sites add <name>... | sites remove <name>...   the websites --sites may name
 `run`, `status` and `guide` take --max <1|3|5|10|unlimited>, which wins over `limit` for that call."""

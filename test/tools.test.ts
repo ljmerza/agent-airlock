@@ -48,8 +48,11 @@ test('airlock_start hands over no_internet and clean, each by itself, and says w
   const clean = await flags({ clean: true })
   expect(clean.argv).toEqual(['--clean', '--json'])
   expect(clean.words).toContain(', internet only, clean start, stops at')
+  const browser = await flags({ browser: true, no_internet: true })
+  expect(browser.argv).toEqual(['--no-internet', '--browser', '--json'])
+  expect(browser.words).toContain(', no internet, with a browser, stops at')
   // Only a plain true: a word that isn't one never passes for it.
-  expect((await flags({ no_internet: 'yes', clean: 1 })).argv).toEqual(['--json'])
+  expect((await flags({ no_internet: 'yes', clean: 1, browser: 'yes' })).argv).toEqual(['--json'])
 })
 
 test('airlock_start hands over sites as one list, and says them', OPTIONS, async ($, on) => {

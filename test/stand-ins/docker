@@ -88,8 +88,8 @@ elif what == "info":
     print(json.dumps({"SecurityOptions": os.environ.get("FAKE_SECURITY", "name=apparmor,name=seccomp").split(","), "NCPU": 2}))
 elif what == "context":
     print(os.environ.get("FAKE_ENDPOINT", "unix:///var/run/docker.sock"))
-elif what == "image":
-    print("sha256:" + "a" * 64)
+elif what == "image":  # the one with a browser is b..., the other a...
+    print("sha256:" + ("b" if "-browser" in args[-1] or "b" * 64 in args[-1] else "a") * 64)
 elif what == "build":
     with open(os.path.join(D, "context.json"), "w") as f:
         json.dump(sorted(os.listdir(args[-1])), f)

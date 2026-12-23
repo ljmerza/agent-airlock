@@ -9,7 +9,8 @@
 # Env (from the command): ISO_UID, ISO_GID, ISO_HARD, ISO_GRACE, ISO_MOST (the hard stop: see until.sh), ISO_HOST_ADDRS, ISO_PUBLIC_ADDRS,
 # ISO_NET (the reach: internet, sites, none).
 #   session: ISO_CWD, ISO_FOLDERS, ISO_BASE, ISO_END, ISO_WARN, ISO_LINGER (minutes), ISO_DOOR (address:port), ISO_CLEAN=1 (none of the folder's own instructions),
-#            ISO_SITES (the approved websites, in words for the agent), ISO_PACKAGES (how to use the store of packages: see inside.py)
+#            ISO_SITES (the approved websites, in words for the agent), ISO_PACKAGES (how to use the store of packages: see inside.py),
+#            ISO_BROWSER=1 (the image has a browser: give Claude Code its MCP server)
 #   door:    ISO_DOOR_PORT, ISO_NET_GATEWAY, ISO_CLAUDE_ADDRS (with no internet: all it may reach)
 # The sign-in is never in the environment here: inside.py reads it from a file, and the door never has it.
 set -eu
@@ -79,6 +80,7 @@ status=0
 as_user \
   env -i HOME="$HOME_DIR" USER=iso LOGNAME=iso SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
   ISO_CWD="$ISO_CWD" ISO_FOLDERS="${ISO_FOLDERS:-[]}" ISO_BASE="${ISO_BASE:-}" ISO_END="${ISO_END:-}" \
-  ISO_WARN="${ISO_WARN:-}" ISO_LINGER="${ISO_LINGER:-0}" ISO_NET="$ISO_NET" ISO_DOOR="$ISO_DOOR" ISO_CLEAN="${ISO_CLEAN:-}" ISO_SITES="${ISO_SITES:-}" ISO_PACKAGES="${ISO_PACKAGES:-}" ISO_KILL_ALL=1 \
+  ISO_WARN="${ISO_WARN:-}" ISO_LINGER="${ISO_LINGER:-0}" ISO_NET="$ISO_NET" ISO_DOOR="$ISO_DOOR" ISO_CLEAN="${ISO_CLEAN:-}" ISO_SITES="${ISO_SITES:-}" ISO_PACKAGES="${ISO_PACKAGES:-}" \
+  ISO_BROWSER="${ISO_BROWSER:-}" ISO_KILL_ALL=1 \
   python3 -I /iso-image/inside.py run || status=$?
 exit "$status"

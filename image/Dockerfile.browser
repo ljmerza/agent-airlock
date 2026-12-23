@@ -1,0 +1,32 @@
+# The image of a session with a browser (`agent-airlock setup --browser`): the session's own image, with Chromium and the
+# Chrome DevTools MCP server at the versions pinned here. The door never runs in this one.
+ARG BASE
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS node
+
+FROM ${BASE}
+# The server needs a newer Node than Ubuntu's; only the server gets it.
+COPY --from=node /usr/local/bin/node /opt/browser/bin/node
+
+# Neither has packages of its own to bring in. playwright-core only fetches the Chromium build that goes with its version.
+RUN npm install --prefix /opt/browser --ignore-scripts --no-fund --no-audit --save-exact chrome-devtools-mcp@1.17.0 playwright-core@1.66.1 \
+ && npm cache clean --force \
+ && grep -q 'sha512-ak40ip3Q5hp9U45Dta4nKM1rmG1PhKO66JoQvR1jCdfqK8m/HWPxEhXC9LZT4VVenAUkNjkfnYCjrisX53rHPg==' /opt/browser/package-lock.json \
+ && grep -q 'sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg==' /opt/browser/package-lock.json
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN PLAYWRIGHT_BROWSERS_PATH=/opt/browser/chromium /opt/browser/bin/node /opt/browser/node_modules/playwright-core/cli.js \
+      install --with-deps --no-shell chromium \
+ && apt-get install -y --no-install-recommends fonts-dejavu-core fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s "$(find /opt/browser/chromium -type f -name chrome -perm -u+x | head -n 1)" /opt/browser/bin/chrome \
+ && /opt/browser/bin/chrome --version
+
+# The door reads the name in each TLS opening, which ECH would hide; and nothing is to go out that no page asked for.
+RUN for d in /etc/opt/chrome_for_testing /etc/opt/chrome /etc/chromium; do \
+      mkdir -p "$d/policies/managed" \
+      && echo '{"EncryptedClientHelloEnabled": false, "QuicAllowed": false, "DnsOverHttpsMode": "off", "BuiltInDnsClientEnabled": false, "ComponentUpdatesEnabled": false, "MetricsReportingEnabled": false, "SafeBrowsingProtectionLevel": 0, "SearchSuggestEnabled": false, "TranslateEnabled": false}' \
+         > "$d/policies/managed/airlock.json"; done
+
+# As in the first image: no setuid or setgid program, and nothing here the session's user could change.
+RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
+ && chown -R root:root /opt/browser && chmod -R go-w,a+rX /opt/browser

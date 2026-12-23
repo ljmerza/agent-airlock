@@ -51,7 +51,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 /** What a session can reach and whether it was a clean start, from what the command said of it. */
 export const reachWords = (o: Record<string, unknown>): string => {
   const reach = o.network === 'claude' ? 'no internet' : o.network === 'sites' ? `only ${strs(o.sites).join(', ')}` : 'internet only'
-  return `${reach}${o.clean === true ? ', clean start' : ''}`
+  return `${reach}${o.browser === true ? ', with a browser' : ''}${o.clean === true ? ', clean start' : ''}`
 }
 
 /** What `watch` says it waits for, by its `for`. */

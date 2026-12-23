@@ -73,6 +73,7 @@ run)
     --json) json=1; shift ;;
     --no-internet) net=claude; shift ;;
     --sites) net=sites; sites=",\"sites\":[\"${2//,/\",\"}\"]"; reach="only $2"; shift 2 ;;
+    --browser) sites="$sites,\"browser\":true"; reach="$reach, with a browser"; shift ;;
     --clean) clean=',"clean":true'; shift ;;
     --) shift; break ;;
     *) break ;;

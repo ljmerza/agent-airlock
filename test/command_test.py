@@ -550,6 +550,89 @@ class Packages(Case):
         self.assertIn("is empty", self.cmd("packages").stdout)
 
 
+class Browser(Case):
+    def test_its_image_is_built_on_the_first_and_only_when_asked_for(self):
+        self.setup_done()
+        folder = self.copy()
+        self.assertIn("The image with a browser isn't built. In a terminal: %s setup --browser" % COMMAND,
+                      self.cmd("run", "--folder", folder, "--browser", stdin="x", code=1).stderr)
+        self.assertIn("only the owner can build its image", self.cmd("guide").stdout)
+        self.assertEqual(len(self.calls("build")), 1)
+        r = self.cmd("setup", "--browser")
+        self.assertNotIn("token", r.stdout, "nothing is asked for again")
+        builds = self.calls("build")
+        self.assertEqual(len(builds), 2)
+        self.assertRegex(builds[1][builds[1].index("--build-arg") + 1], r"^BASE=agent-airlock-[0-9a-f]{10}:latest$")
+        self.assertEqual(json.loads(self.read(os.path.join(self.tmp, "docker", "context.json"))), ["Dockerfile.browser"])
+        self.assertIn("The image for it is built.", self.cmd("guide").stdout)
+        record = os.path.join(self.state, "image.json")
+        image = json.loads(self.read(record))
+        image["id"] = "sha256:" + "c" * 64
+        with open(record, "w") as f:
+            json.dump(image, f)
+        self.assertIn("with a browser is out of date", self.cmd("run", "--folder", folder, "--browser", stdin="x", code=1).stderr)
+        self.cmd("setup", "--browser", stdin=TOKEN, FAKE_DOWN="1", code=1)
+
+    def test_setup_with_a_browser_on_a_new_machine_does_both(self):
+        r = self.cmd("setup", "--browser", stdin=TOKEN + "\n")
+        self.assertIn("The token is stored", r.stdout)
+        self.assertEqual(len(self.calls("build")), 2)
+
+    def test_the_session_has_it_and_the_door_does_not(self):
+        self.cmd("setup", "--browser", stdin=TOKEN + "\n")
+        folder = self.copy()
+        r = self.start(folder, "x", "--browser", "--no-internet", "--clean", FAKE_AGENT="1")
+        self.assertTrue(r["browser"])
+        [door], [run] = self.calls("create"), self.calls("run")
+        self.assertEqual((door[-2:], run[-2:]), (["sha256:" + "a" * 64, "door"], ["sha256:" + "b" * 64, "session"]))
+        self.assertIn("ISO_BROWSER=1", run)
+        caps = lambda a: [v for f, v in zip(a, a[1:]) if f in ("--cap-add", "--security-opt")]
+        self.assertEqual(caps(run), ["NET_ADMIN", "NET_RAW", "CHOWN", "SETUID", "SETGID", "SETPCAP", "no-new-privileges", "apparmor=docker-default"])
+        self.assertIn("no internet, with a browser, clean start", self.cmd("status").stdout)
+        path = os.path.join(self.tmp, "docker", "claude.json")
+        self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
+        claude = json.loads(self.read(path))
+        argv = claude["argv"]
+        at = argv.index("--mcp-config")
+        self.assertEqual(argv[at + 2:at + 4], ["--strict-mcp-config", "--disallowedTools"], "only this server; and no word of another flag's taken in")
+        self.assertEqual(argv.count("--strict-mcp-config"), 1)
+        servers = json.loads(self.read(argv[at + 1]))["mcpServers"]
+        self.assertEqual(list(servers), ["browser"])
+        self.assertIn("--proxyServer=http://172.30.0.2:8080", servers["browser"]["args"])
+        self.assertIn("airlock-pictures", " ".join(argv))
+        self.assertIn("no internet", " ".join(argv))
+
+    def test_its_pictures_are_no_change_and_no_finding(self):
+        self.cmd("setup", "--browser", stdin=TOKEN + "\n")
+        folder = self.copy()
+        self.write(folder, ".git/info/exclude", "mine")
+        ref = self.start(folder, "x", "--browser", FAKE_AGENT="1")["ref"]
+        self.said(ref, '"result"')
+        self.assertEqual(self.read(os.path.join(folder, ".git/info/exclude")), "mine\n/airlock-pictures/\n")
+        self.write(folder, "airlock-pictures/Dockerfile.png", "a picture")
+        self.cmd("stop", ref)
+        self.assertIn("nothing uncommitted", self.cmd("watch", ref, code=0).stdout)
+        # Anything else in there is looked at like everywhere.
+        ref = self.start(folder, "x", "--browser", FAKE_AGENT="1")["ref"]
+        self.said(ref, '"result"')
+        self.write(folder, "airlock-pictures/.mcp.json", "{}")
+        self.write(folder, "airlock-pictures/Dockerfile", "x")
+        os.symlink("/etc/passwd", os.path.join(folder, "airlock-pictures", "x.png"))
+        self.cmd("stop", ref)
+        text = self.cmd("watch", ref, code=10).stdout
+        for words in ("set aside airlock-pictures/.mcp.json", "look at airlock-pictures/Dockerfile (new)", "airlock-pictures/x.png (a link leading outside)"):
+            self.assertIn(words, text)
+        self.assertEqual(self.read(os.path.join(folder, ".git/info/exclude")).count("airlock-pictures"), 1)
+
+    def test_a_preset_without_one_is_not_widened(self):
+        self.cmd("setup", "--browser", stdin=TOKEN + "\n")
+        self.cmd("preset", "save", "plain")
+        self.assertIn("with a browser", self.cmd("preset", "save", "look", "--browser", "--sites", "github").stdout)
+        folder = self.copy()
+        self.assertIn("has no browser", self.cmd("run", "--folder", folder, "--preset", "plain", "--browser", stdin="x", code=1).stderr)
+        self.assertTrue(self.start(folder, "x", "--preset", "look")["browser"])
+
+
 class Refusals(Case):
     def refused(self, path, words, flag="--folder"):
         extra = [] if flag == "--folder" else ["--folder", self.good]

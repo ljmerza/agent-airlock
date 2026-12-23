@@ -96,10 +96,16 @@ const TOOL_SPECS = {
             'Any part of the owner\u2019s lists, which airlock_guide shows; only the owner can add to them. Without this and no_internet it ' +
             'has the whole internet. Choose it for work that needs only packages or a repository. Not together with no_internet.',
         },
+        browser: {
+          type: 'boolean',
+          description:
+            'True: it has a browser of its own (Chromium, by an MCP server, and no other MCP server), which reaches what the session reaches ' +
+            '(false when absent). Choose it for work on web pages. airlock_guide says whether its image is built.',
+        },
         preset: {
           type: 'string',
           description:
-            'A way to start one that the owner saved under a name (airlock_guide lists them). `minutes`, `sites`, `no_internet` and `clean` beside ' +
+            'A way to start one that the owner saved under a name (airlock_guide lists them). `minutes`, `sites`, `no_internet`, `browser` and `clean` beside ' +
             'it may only narrow it.',
         },
         clean: {
@@ -977,6 +983,7 @@ export const register: Register = (on, options) => {
     if (minutes !== undefined) args.push('--minutes', String(minutes))
     if (e.no_internet === true) args.push('--no-internet')
     if (sites !== null) args.push('--sites', sites.join(','))
+    if (e.browser === true) args.push('--browser')
     if (e.clean === true) args.push('--clean')
     if (preset !== '') args.push('--preset', preset)
     else if (linger !== '') args.push('--linger', linger) // a preset says its own

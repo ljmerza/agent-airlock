@@ -174,7 +174,7 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
         const copy = rest.includes('--copy') ? { copy: copyOf(folder) } : {}
         const sites = rest.includes('--sites') ? { sites: (rest[rest.indexOf('--sites') + 1] ?? '').split(',') } : {}
         const network = rest.includes('--no-internet') ? 'claude' : 'sites' in sites ? 'sites' : 'internet'
-        const reach = { network, ...sites, ...(rest.includes('--clean') ? { clean: true } : {}) }
+        const reach = { network, ...sites, ...(rest.includes('--browser') ? { browser: true } : {}), ...(rest.includes('--clean') ? { clean: true } : {}) }
         return { value: ok(`${JSON.stringify({ ref: ID, folder: copy.copy?.path ?? folder, reads: [], ...reach, startedTime: T, endBy: T + 1800000, ...copy })}\n`) }
       }
       case 'tell':

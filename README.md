@@ -31,7 +31,7 @@ started and removed with it.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean?, preset? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last four](#how-far-it-reaches-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
+| `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean?, preset?, browser? }`: starts one, on a [copy](#copies) unless `copy` is false; [reach, a clean start, presets](#how-far-it-reaches-and-a-clean-start) and [a browser](#a-browser-of-its-own) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
 | `airlock_more` | `{ id, minutes? }`: [more time](#its-end-and-more-time), 15 minutes unless said | **asks** (but see always) |
@@ -196,6 +196,20 @@ the top of the folder. `packages` says what is there, `packages empty` clears it
 
 One store serves all projects: a session can see which public packages your other projects use.
 
+## A browser of its own
+
+`agent-airlock setup --browser` builds a second image on the first (about 1.5 GB more) with Chromium and the Chrome DevTools MCP server, at the versions
+pinned in `image/Dockerfile.browser`. `run --browser`, or `browser` of `airlock_start`, uses it: the session then has that one MCP server and no other, the project's
+own left out. For looking at pages it builds, or at websites. Its reach is the session's: Chromium goes through [the door](#the-door), and servers the session starts on localhost work.
+
+- **Chromium's own sandbox is off.** It needs rights that nothing in the container has, and the container keeps its rights as they are. So a page that breaks into
+  Chromium has what the session has: its folder, its sign-in, its reach. It is still in the container, with no way out but the door. With a browser, prefer approved
+  websites or no internet to all of it.
+- **Pictures** go to `airlock-pictures/` in the copy. A line in the copy's `.git/info/exclude` keeps them out of commits, the patch and the count of changes, and plain
+  pictures there are no finding of the end check. They go when the copy is removed, so take what you want first.
+- Chromium asks Google's servers for a few things by itself at a start; what the reach doesn't hold is refused, and shows in what it reached.
+- After `setup --update`, or a new version of the mod, build it again: `setup` and a start say so.
+
 ## Its end, and more time
 
 A session ends when you or Claude stop it, when its time is up, or **by itself, 10 minutes after its last word** if it is told nothing
@@ -229,8 +243,8 @@ Code is a native program and Node may not be on the machine; rather than bash, b
 a session wrote, which needs `jq` and much care in a shell.
 
 ```
-agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] [--preset <name>] [--json] "<task>"
+agent-airlock setup [--update] [--browser] | status | guide | limit [1|3|5|10|unlimited]
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--browser] [--clean] [--preset <name>] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | more <id> [minutes] | stop <id>
 agent-airlock copies | copies remove <id> [--force] | copies clean [--yes]
 agent-airlock preset save <name> [the flags from --minutes to --clean] | preset [list] | preset show <name> | preset remove <name>
@@ -239,7 +253,7 @@ agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--linger`, `more`, `--no-internet`, `--sites`, `--clean`, `--preset` and `copies --json`.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--linger`, `more`, `--no-internet`, `--sites`, `--browser`, `--clean`, `--preset` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
