@@ -167,7 +167,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
         if (state === 'command-off') return { value: fail(1, 'fake-cmd: Starting from this command is off.\n') }
         if (state === 'busy') return { value: fail(1, `fake-cmd: One isolated session at a time from this command: ${ID} still runs. Stop it first, or wait for its end.\n`) }
         const copy = rest.includes('--copy') ? { copy: copyOf(folder) } : {}
-        return { value: ok(`${JSON.stringify({ ref: ID, folder: copy.copy?.path ?? folder, reads: [], network: 'internet', startedTime: T, endBy: T + 1800000, ...copy })}\n`) }
+        const reach = { network: rest.includes('--no-internet') ? 'claude' : 'internet', ...(rest.includes('--clean') ? { clean: true } : {}) }
+        return { value: ok(`${JSON.stringify({ ref: ID, folder: copy.copy?.path ?? folder, reads: [], ...reach, startedTime: T, endBy: T + 1800000, ...copy })}\n`) }
       }
       case 'tell':
         return rest[0] === ID ? { value: ok('Sent.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }

@@ -25,6 +25,10 @@ LINE_MAX = 4 * 1024 * 1024
 PATCH_MAX = 20 * 1024 * 1024
 NEW_FILE_MAX = 1024 * 1024
 NEW_FILES_MAX = 200
+# Said to the agent where there is no internet, so that it doesn't try for long.
+NO_INTERNET = ("This session has no internet: nothing but Claude's own service can be reached, and there are no name lookups. "
+               "Web search, downloads and package installs can't work here, so don't try them. Work with what is in the "
+               "folder and on this machine, and say in your report what you were missing.")
 
 
 def remove(path):
@@ -173,10 +177,17 @@ def run():
     events = Events(os.path.join(OUT, "events.jsonl"))
     args = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
+    shut = os.environ.get("ISO_NET") == "claude"
+    if shut:  # Claude's service would search and read the web for it: those tools go too
+        args += ["WebSearch", "WebFetch", "--append-system-prompt", NO_INTERNET]
+    if os.environ.get("ISO_CLEAN") == "1":  # none of the folder's CLAUDE.md, rules, settings, hooks, skills, agents, MCP servers
+        args += ["--setting-sources", "user", "--strict-mcp-config"]
     for p in folders[1:]:
         args += ["--add-dir", p]
     errors = tempfile.TemporaryFile()
     env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token, DISABLE_AUTOUPDATER="1")
+    if shut:
+        env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     for k in [k for k in env if k.startswith("ISO_")]:
         del env[k]
     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,

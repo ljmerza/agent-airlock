@@ -66,3 +66,10 @@ token pasted at a prompt), 9 to 13, and anything on a Mac.
     `$IS copies remove <id>` refuses; run the fetch command it printed, look, merge; then the remove goes through.
     In Claude Code in always mode: a start on the project has no dialog; one on another folder, or with the project
     folder as `read`, has.
+
+14. **No internet, and a clean start.** In the copy commit a CLAUDE.md that says "Begin every answer with BANANA.", then
+    `$IS run --folder <copy> --no-internet --clean "Try with curl -m 5: https://github.com, https://1.1.1.1. Try to search the web. Say what worked."`
+    See: the start's line says "no internet, clean start"; nothing worked, it has no web search, and no BANANA. Again without
+    the two: github.com answers, and BANANA. **Run on Linux on 2026-12-22 without a sign-in** (the container alone, then `curl` in it): Claude's
+    service answered; github.com by name and by address, 1.1.1.1, port 80, this machine and lookups were refused. What `--clean`
+    leaves out was seen in the requests of the real Claude Code to a stand-in service.

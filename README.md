@@ -1,7 +1,7 @@
 # Agent Airlock
 
 Agent Airlock is a Claude Code mod that lets a session start, follow, message and stop an **isolated session**: a separate Claude Code
-in a Docker container on this machine, which can change one folder and use the internet, with nobody asking it for
+in a Docker container on this machine, which can change one folder and use the internet (or not, as you or Claude choose), with nobody asking it for
 permission.
 
 It needs Claude Code, Docker, Python 3 and git, on Linux or a Mac. No server, daemon or app: no process of its own
@@ -30,7 +30,7 @@ stays running. Each call of its command does its work and exits.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read?, copy? }`: starts one, on a [copy](#copies) unless `copy` is false. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
+| `airlock_start` | `{ folder, task, minutes?, read?, copy?, no_internet?, clean? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last two](#no-internet-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
 | `airlock_stop` | `{ id }`: ends it and removes its container | **asks** (but see always) |
@@ -114,6 +114,23 @@ While `can` or `always`, the words go in a system-prompt section (under 80 words
 `tellSessionsAlso` (at most 1000 characters). Nothing is said unless Docker answers, the image is built and a sign-in
 is stored (looked at when the session starts, and each minute). `/airlock context show` prints exactly what is said.
 
+## No internet, and a clean start
+
+Two choices for each start, either or both. Claude makes them (`no_internet` and `clean` of `airlock_start`; the guide says when to
+choose which), or you do: say so when you ask for a session, or use `--no-internet` and `--clean` in a terminal.
+
+- **No internet.** It reaches Claude's service and nothing else: no web pages, downloads or package installs, no name lookups, none
+  of your network. Claude's own web search and page reading are off too. For private code, for files you don't trust, and for work
+  that must not look something up. The start proves it from inside the container, or there is no session.
+- **A clean start.** The project tells it nothing: its CLAUDE.md files, rules, settings, hooks, skills, agents and MCP servers aren't
+  used, though it can still read them as files. For a fresh opinion. Your own were never in there, with or without this.
+
+**What no internet doesn't stop.** The address let through (that of `api.anthropic.com`, looked up on your machine at the start, port
+443) also answers for Anthropic's other sites, such as claude.ai. The session can read its own sign-in token, so one that sets out to could
+ask Claude's service to search the web for it, or leave data in an account there. It keeps an agent from looking things up; it is not a
+wall against one that is set on getting round it. If that address changes while a session runs, the session loses Claude and
+nothing else opens.
+
 ## Copies
 
 `run --copy` (the tool's default, and always so in always mode) makes a clone of the last commit of the project's
@@ -135,13 +152,13 @@ a session wrote, which needs `jq` and much care in a shell.
 
 ```
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--json] "<task>"
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--no-internet] [--clean] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
 agent-airlock copies | copies remove <id> [--force]
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set, and `--copy` and `copies --json`.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--no-internet`, `--clean` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
@@ -160,10 +177,10 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
   be a git copy of its own with a commit: no worktree, shared or hard-linked objects, or programs on your PATH.
 - **Container:** all capabilities dropped but NET_ADMIN, NET_RAW, CHOWN, SETUID, SETGID and SETPCAP, which only the
   entry uses (Claude Code runs as your user id with none), no-new-privileges, read-only root, 8 GB, 1024 processes,
-  4 CPUs, no Docker socket. What Docker mounted is checked before the token goes in.
-- **Network:** internet only, public resolvers. Private, link-local, gateway and host addresses are refused, and so is
+  4 CPUs, no Docker socket. It gives way: other containers get the processor and the disk first. What Docker mounted is checked before the token goes in.
+- **Network:** internet only, public resolvers (or [no internet](#no-internet-and-a-clean-start)). Private, link-local, gateway and host addresses are refused, and so is
   the public address your network is reached at, and IPv6. Tries at these must be refused or it doesn't start.
-- **Public address:** to learn it, the command sends one plain GET to `https://api.ipify.org/` at a start (and every 10
+- **Public address:** to learn it (not for a session with no internet), the command sends one plain GET to `https://api.ipify.org/` at a start (and every 10
   minutes while a session is watched). Set `AGENT_AIRLOCK_PUBLIC_ADDRS` (addresses with commas, or `none`) to say
   it yourself and send nothing.
 - **Time:** 30 minutes unless said, at most 240. The agent is warned 10 minutes before (a third of the time, under 30
@@ -175,7 +192,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 
 ## What to know
 
-- A session can read its own sign-in token and has the internet. Give it no task or files you don't trust with that.
+- A session can read its own sign-in token and has the internet unless you shut it off. Give it no task or files you don't trust with that.
 - A session stops on time by itself, but its container is removed and its folder is checked only by the next `watch`,
   `status`, `stop`, `tell` or `run`. **Don't use the copy before one of them said it ended.**
 - There is no disk quota: a session can fill the disk through its folder.

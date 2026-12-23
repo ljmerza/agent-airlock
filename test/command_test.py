@@ -30,6 +30,7 @@ class Case(unittest.TestCase):
             "FAKE_DOCKER": os.path.join(self.tmp, "docker"),
             "AGENT_AIRLOCK_PUBLIC_ADDRS": "203.0.113.7",
             "AGENT_AIRLOCK_POLL": "0.05",
+            "PYTHONPATH": os.path.join(STAND_INS, "py"),
         }
         self.state = os.path.join(self.tmp, "state", "agent-airlock")
 
@@ -178,6 +179,7 @@ class Container(Case):
         self.assertEqual(of("--memory-swap"), ["8g"])
         self.assertEqual(of("--pids-limit"), ["1024"])
         self.assertEqual(of("--cpus"), ["2"])
+        self.assertEqual((of("--cpu-shares"), of("--blkio-weight")), (["64"], ["10"]), "it gives way to what else runs")
         self.assertEqual(of("--dns"), ["1.1.1.1", "9.9.9.9"])
         self.assertEqual(of("--log-driver"), ["none"])
         self.assertIn("net.ipv6.conf.all.disable_ipv6=1", of("--sysctl"))
@@ -205,6 +207,31 @@ class Container(Case):
         self.assertNotIn("docker.sock", everything)
         self.assertFalse(os.path.exists(os.path.join(d, "in", "token")), "the token's file goes once it is read")
         self.assertEqual(self.read(os.path.join(d, "in", "inbox", "000001")), "SECRET-TASK")
+
+    def test_no_internet_and_a_clean_start(self):
+        self.setup_done()
+        shut = self.start(self.copy("shut"), "x", "--no-internet", "--clean")
+        self.assertEqual((shut["network"], shut["clean"]), ("claude", True))
+        a = self.calls("run")[0]
+        of = lambda flag, a=a: [v for f, v in zip(a, a[1:]) if f == flag]
+        env = dict(v.split("=", 1) for v in of("-e"))
+        self.assertEqual((env["ISO_NET"], env["ISO_CLAUDE_ADDRS"], env["ISO_CLEAN"], env["ISO_PUBLIC_ADDRS"]), ("claude", "160.79.104.10", "1", ""))
+        self.assertEqual(of("--add-host"), ["api.anthropic.com:160.79.104.10"])
+        self.assertEqual(of("--dns"), ["127.0.0.1"])
+        self.assertIn("no internet, clean start, stops at", self.cmd("status").stdout)
+        self.cmd("limit", "3")
+        open_ = self.start(self.copy("open"), "x")
+        self.assertEqual((open_["network"], "clean" in open_), ("internet", False))
+        env = dict(v.split("=", 1) for v in of("-e", self.calls("run")[1]))
+        self.assertFalse({"ISO_NET", "ISO_CLAUDE_ADDRS", "ISO_CLEAN"} & set(env))
+
+    def test_no_internet_is_refused_where_claude_has_no_public_address(self):
+        self.setup_done()
+        folder = self.copy()
+        for found in ("0.0.0.0", "192.168.1.51", "160.79.104.10,10.0.0.1", ""):
+            r = self.cmd("run", "--folder", folder, "--no-internet", "x", code=1, FAKE_CLAUDE_ADDRS=found)
+            self.assertIn("api.anthropic.com", r.stderr)
+        self.assertEqual(self.calls("run"), [], "nothing was started with more reach instead")
 
     def test_short_limit_warns_at_a_third(self):
         self.setup_done()
@@ -714,6 +741,28 @@ class Whole(Case):
         self.ref = self.start(self.folder, task, *flags, FAKE_AGENT="1", **env)["ref"]
         return self.ref
 
+    def test_what_claude_code_is_told_with_no_internet_and_a_clean_start(self):
+        self.setup_done()
+        path = os.path.join(self.tmp, "docker", "claude.json")
+
+        def argv(*flags):
+            self.start(self.copy("c%d" % len(flags)), "x", *flags, FAKE_AGENT="1")
+            self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
+            found = json.loads(self.read(path))["argv"]
+            os.unlink(path)
+            return found
+
+        plain = argv()
+        self.assertEqual(plain[plain.index("--disallowedTools") + 1:], ["AskUserQuestion"])
+        self.cmd("limit", "5")
+        shut = argv("--no-internet")
+        at = shut.index("--disallowedTools")
+        self.assertEqual(shut[at + 1:at + 5], ["AskUserQuestion", "WebSearch", "WebFetch", "--append-system-prompt"])
+        self.assertIn("no internet", shut[at + 5])
+        self.assertNotIn("--strict-mcp-config", shut)
+        clean = argv("--no-internet", "--clean")
+        self.assertEqual(clean[-3:], ["--setting-sources", "user", "--strict-mcp-config"])
+
     def test_task_tell_stop(self):
         ref = self.begin()
         self.said(ref, '"result"')
@@ -796,14 +845,14 @@ class Whole(Case):
 class Firewall(unittest.TestCase):
     """image/firewall.sh with stand-in network tools: which rules, in what order, and when it gives up."""
 
-    def fire(self, counted, hosts="172.17.0.1,192.168.1.20"):
+    def fire(self, counted, hosts="172.17.0.1,192.168.1.20", mode="internet", claude="160.79.104.10", rest="1"):
         tmp = tempfile.mkdtemp(prefix="airlock-fw-")
         self.addCleanup(shutil.rmtree, tmp)
         with open(os.path.join(tmp, "resolv"), "w") as f:
             f.write("nameserver 192.168.1.1\nnameserver 1.1.1.1\n")
-        r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), "internet"], capture_output=True, text=True,
+        r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), mode], capture_output=True, text=True,
                            env={"ISO_FW_PATH": os.path.join(STAND_INS, "fw") + ":/usr/bin:/bin", "ISO_FW_PROC": tmp, "ISO_FW_RESOLV": os.path.join(tmp, "resolv"),
-                                "T": tmp, "COUNTED": counted, "ISO_HOST_ADDRS": hosts, "ISO_PUBLIC_ADDRS": "203.0.113.7", "PATH": "/usr/bin:/bin"})
+                                "T": tmp, "COUNTED": counted, "COUNTED_REST": rest, "ISO_CLAUDE_ADDRS": claude, "ISO_HOST_ADDRS": hosts, "ISO_PUBLIC_ADDRS": "203.0.113.7", "PATH": "/usr/bin:/bin"})
         self.assertTrue(os.path.exists(os.path.join(tmp, "log")), r.stderr)
         with open(os.path.join(tmp, "log")) as f:
             return r, f.read()
@@ -826,6 +875,27 @@ class Firewall(unittest.TestCase):
 
     def test_proven_by_the_local_rule_alone(self):
         self.assertEqual(self.fire("iso-local")[0].returncode, 0)
+
+    def test_no_internet_lets_through_claude_alone(self):
+        r, log = self.fire("iso-host", mode="claude")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        accepts = [x for x in log.splitlines() if x.startswith("iptables -A OUTPUT") and x.endswith("ACCEPT")]
+        self.assertEqual(accepts, ["iptables -A OUTPUT -o lo -j ACCEPT",
+                                   "iptables -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+                                   "iptables -A OUTPUT -p tcp --dport 443 -m set --match-set iso-claude dst -j ACCEPT"])
+        self.assertIn("ipset add -exist iso-claude 160.79.104.10", log)
+        rules = [x for x in log.splitlines() if x.startswith("iptables -A OUTPUT")]
+        self.assertEqual(rules[-1], "iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited")
+        self.assertLess(rules.index(next(x for x in rules if "iso-local" in x)), rules.index(accepts[-1]), "the refused sets come first")
+        for tried in ("http://1.1.1.1:443/", "http://9.9.9.9:80/", "http://160.79.104.10:80/", "http://192.168.1.20:9/"):
+            self.assertIn(tried, log)
+
+    def test_no_internet_that_cannot_be_proven_does_not_start(self):
+        self.assertIn("a try at the internet 1.1.1.1:443 wasn't refused", self.fire("iso-host", mode="claude", rest="0")[0].stderr)
+        for claude in ("", "10.0.0.5", "160.79.104.10,192.168.1.1", "api.anthropic.com", "0.0.0.0/0"):
+            self.assertEqual(self.fire("iso-host", mode="claude", claude=claude)[0].returncode, 1, claude)
+        r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), "open"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (1, "iso-fw: mode is internet, claude or public, not open\n"))
 
     def test_not_refused_does_not_start(self):
         r, _ = self.fire("none")

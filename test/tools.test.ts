@@ -31,6 +31,27 @@ test('airlock_guide hands over the guide, and says to use the tools, never the s
   expect(r).toContain(`never ${FAKE} run, tell or stop in a shell`)
 })
 
+test('airlock_start hands over no_internet and clean, each by itself, and says what the command answered', OPTIONS, async ($, on) => {
+  engine(on)
+  const calls = installFake(on)
+  mock.clock(on)
+  const flags = async (more: Record<string, unknown>) => {
+    const r = await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x', ...more })
+    return { argv: calls.filter((c) => c.argv[1] === 'run').at(-1)?.argv.slice(5), words: said(r) }
+  }
+  const plain = await flags({ no_internet: false, clean: false })
+  expect(plain.argv).toEqual(['--json'])
+  expect(plain.words).toContain(', internet only, stops at')
+  const shut = await flags({ no_internet: true })
+  expect(shut.argv).toEqual(['--no-internet', '--json'])
+  expect(shut.words).toContain(', no internet, stops at')
+  const clean = await flags({ clean: true })
+  expect(clean.argv).toEqual(['--clean', '--json'])
+  expect(clean.words).toContain(', internet only, clean start, stops at')
+  // Only a plain true: a word that isn't one never passes for it.
+  expect((await flags({ no_internet: 'yes', clean: 1 })).argv).toEqual(['--json'])
+})
+
 test('airlock_start runs the command with the task on stdin, opens the pane, then follows it', OPTIONS, async ($, on) => {
   const got = engine(on)
   const calls = installFake(on)

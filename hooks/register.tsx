@@ -10,7 +10,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
 
 import type { IsoContext, IsoKeys, IsoLine, IsoMine, IsoMode, IsoRun, IsoState } from '../types'
-import { copyWords, exitMeaning, hourMinute, lineText, takeLine, type Taken } from './lines'
+import { copyWords, exitMeaning, hourMinute, lineText, reachWords, takeLine, type Taken } from './lines'
 
 const PANE = 'agent-airlock'
 const PANE_TITLE = 'Agent Airlock'
@@ -65,7 +65,7 @@ const TOOL_SPECS = {
   start: {
     description:
       'Start an isolated session: a separate Claude Code in a container that can change `folder`, read each `read` folder, ' +
-      'and use the internet, with nobody asking it for permission. Use it ONLY when the owner asked for it or agreed to it in ' +
+      'and use the internet (unless `no_internet`), with nobody asking it for permission. Use it ONLY when the owner asked for it or agreed to it in ' +
       'this conversation, or the system prompt says the owner has said yes beforehand. It works on a copy: by default `folder` ' +
       'is your project folder and a clone of its last commit is made for it (read airlock_guide). NEVER have it change the ' +
       'real project folder. `task` is the whole agreement: it cannot see this conversation. The owner\u2019s limit says how many may run at once. Returns its id; then ' +
@@ -78,6 +78,18 @@ const TOOL_SPECS = {
         task: { type: 'string', description: 'What to do, what done looks like, what it may change, how it is checked, how to commit.' },
         minutes: { type: 'integer', minimum: 1, maximum: 240, description: 'Time limit in minutes (30 when absent).' },
         read: { type: 'array', items: { type: 'string' }, description: 'Folders it may only read.' },
+        no_internet: {
+          type: 'boolean',
+          description:
+            'True: it reaches nothing but Claude, so no web, downloads or package installs (false when absent). Choose it for private code, ' +
+            'for files you do not trust, and for work that must not look something up; not for work that must fetch packages.',
+        },
+        clean: {
+          type: 'boolean',
+          description:
+            'True: a clean start, without the project\u2019s own CLAUDE.md, rules, settings, hooks, skills, agents and MCP servers (false when ' +
+            'absent). Choose it for a fresh opinion, and say in `task` which of the project\u2019s rules it needs. The owner\u2019s own are never there.',
+        },
       },
       required: ['folder', 'task'],
       additionalProperties: false,
@@ -878,6 +890,8 @@ export const register: Register = (on, options) => {
     const args = ['run', '--folder', folder, ...reads.flatMap((p) => ['--read', p]), ...maxArgs()]
     if (isCopy) args.push('--copy', ...(copiesFolder === '' ? [] : ['--copies-dir', copiesFolder]))
     if (minutes !== undefined) args.push('--minutes', String(minutes))
+    if (e.no_internet === true) args.push('--no-internet')
+    if (e.clean === true) args.push('--clean')
     args.push('--json')
     // The task goes on stdin, out of the process list.
     const r = await call($, args, { stdin: task, timeoutMs: 6 * 60_000, env: await labelEnv($) })
@@ -903,7 +917,7 @@ export const register: Register = (on, options) => {
     const pane = await openPane($)
     return textResult(
       `Started isolated session ${id} in ${runFolder}${runReads.length > 0 ? ` (reads ${runReads.join(', ')})` : ''}, ` +
-        `internet only${endBy !== null ? `, stops at ${hourMinute(endBy)} at the latest` : ''}. ` +
+        `${reachWords(o)}${endBy !== null ? `, stops at ${hourMinute(endBy)} at the latest` : ''}. ` +
         `Follow it with airlock_watch until it ends. ${pane} ${OWN_WORDS}` +
         copyWords(o.copy),
     )

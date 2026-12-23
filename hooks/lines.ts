@@ -46,6 +46,10 @@ const STEP_KINDS = new Set(['asked', 'says', 'tool', 'failed', 'problem', 'repor
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
+/** What a session can reach and whether it was a clean start, from what the command said of it. */
+export const reachWords = (o: Record<string, unknown>): string =>
+  `${o.network === 'claude' ? 'no internet' : 'internet only'}${o.clean === true ? ', clean start' : ''}`
+
 /** What `watch` says it waits for, by its `for`. */
 const WAITING: Record<string, string> = {
   message: 'its turn is done: tell it something, or stop it',
@@ -91,7 +95,7 @@ export function takeLine(raw: string): Taken {
       const folder = str(o.folder)
       const reads = strs(o.reads)
       const endBy = typeof o.endBy === 'number' ? o.endBy : null
-      const words = `${id}  ${folder}${reads.length > 0 ? ` (reads ${reads.join(', ')})` : ''}${
+      const words = `${id}  ${folder}${reads.length > 0 ? ` (reads ${reads.join(', ')})` : ''}, ${reachWords(o)}${
         endBy !== null ? `, stops at ${hourMinute(endBy)} at the latest` : ''
       }`
       return { line: { kind, clock, text: words }, role: 'started', started: { id, folder, reads, endBy } }

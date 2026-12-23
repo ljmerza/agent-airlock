@@ -5,6 +5,9 @@
 #                          (ISO_HOST_ADDRS) and the public address it is reached at (ISO_PUBLIC_ADDRS) too.
 #                          Nothing comes in, IPv6 fails closed, and tries at the gateway, a private address, a
 #                          link-local one and each host address must be refused, or the session doesn't start.
+#   firewall.sh claude     nothing but Claude's own service: the addresses in ISO_CLAUDE_ADDRS, on port 443. No resolver, so no
+#                          name lookup carries anything out either. The same refusals, and tries at a public address
+#                          must be refused too.
 #   firewall.sh public A,B replaces the public addresses while running.
 set -euo pipefail
 # ISO_FW_PATH is for the tests' stand-ins; the container's environment comes from the command alone.
@@ -15,6 +18,7 @@ MODE="${1:-internet}"
 LOCAL_SET=iso-local
 HOST_SET=iso-host
 PUBLIC_SET=iso-public
+CLAUDE_SET=iso-claude
 say() { echo "iso-fw: $*"; }
 die() { echo "iso-fw: $*" >&2; exit 1; }
 
@@ -31,11 +35,11 @@ if [ "$MODE" = public ]; then
   say "public addresses replaced"
   exit 0
 fi
-[ "$MODE" = internet ] || die "mode is internet or public, not $MODE"
+case "$MODE" in internet | claude) ;; *) die "mode is internet, claude or public, not $MODE" ;; esac
 
 iptables -P INPUT ACCEPT; iptables -P OUTPUT ACCEPT; iptables -P FORWARD ACCEPT
 iptables -F; iptables -X
-for s in "$LOCAL_SET" "$HOST_SET" "$PUBLIC_SET"; do ipset destroy "$s" 2>/dev/null || true; done
+for s in "$LOCAL_SET" "$HOST_SET" "$PUBLIC_SET" "$CLAUDE_SET"; do ipset destroy "$s" 2>/dev/null || true; done
 
 is_private() {
   case "$1" in
@@ -85,12 +89,23 @@ for a in $(list "${ISO_HOST_ADDRS:-}"); do add_to "$HOST_SET" "$a"; done
 ipset create "$PUBLIC_SET" hash:net family inet
 for a in $(list "${ISO_PUBLIC_ADDRS:-}"); do add_to "$PUBLIC_SET" "$a"; done
 
+if [ "$MODE" = claude ]; then
+  ipset create "$CLAUDE_SET" hash:net family inet
+  found=0
+  for a in $(list "${ISO_CLAUDE_ADDRS:-}"); do
+    [[ "$a" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "an address of Claude's service isn't one"
+    is_private "$a" && die "Claude's service has a private address here: $a"
+    add_to "$CLAUDE_SET" "$a"; found=1
+  done
+  [ "$found" = 1 ] || die "no address of Claude's service"
+fi
+
 dns=""
-for ns in $(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2 }' "$RESOLV"); do
+[ "$MODE" = claude ] || for ns in $(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2 }' "$RESOLV"); do
   if is_private "$ns"; then say "resolver $ns is private: refused"; continue; fi
   dns="$dns $ns"
 done
-[ -n "${dns// }" ] || die "no usable resolver"
+[ "$MODE" = claude ] || [ -n "${dns// }" ] || die "no usable resolver"
 
 # Every refused set comes before the resolvers, so no resolver in them is ever let through.
 for s in "$HOST_SET" "$PUBLIC_SET" "$LOCAL_SET"; do
@@ -102,7 +117,12 @@ for ns in $dns; do
 done
 iptables -A OUTPUT -p udp --dport 53 -j REJECT --reject-with icmp-admin-prohibited
 iptables -A OUTPUT -p tcp --dport 53 -j REJECT --reject-with icmp-admin-prohibited
-iptables -A OUTPUT -j ACCEPT
+if [ "$MODE" = claude ]; then
+  iptables -A OUTPUT -p tcp --dport 443 -m set --match-set "$CLAUDE_SET" dst -j ACCEPT
+  iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
+else
+  iptables -A OUTPUT -j ACCEPT
+fi
 iptables -P INPUT DROP; iptables -P FORWARD DROP; iptables -P OUTPUT DROP
 
 # Proof: each try is refused by one of the refused sets' rules, else don't start. Counted over all three rules: while
@@ -123,4 +143,19 @@ refused 169.254.169.254 "a link-local address"
 for a in $(list "${ISO_HOST_ADDRS:-}"); do
   if valid_v4 "$a"; then refused "$a" "the host's address"; fi
 done
+if [ "$MODE" = claude ]; then
+  # The last rule's own count: it names no set, and no port.
+  rest() { iptables -nvxL OUTPUT | awk '$3 == "REJECT" && !/match-set/ && !/dpt:/ { n += $1 } END { print n + 0 }'; }
+  shut() {
+    local before after
+    before="$(rest)"; curl -s --noproxy '*' --max-time 3 -o /dev/null "http://$1/" || true; after="$(rest)"
+    [ "${after:-0}" -gt "${before:-0}" ] || die "a try at $2 $1 wasn't refused"
+  }
+  shut 1.1.1.1:443 "the internet"
+  shut 9.9.9.9:80 "the internet"
+  first="$(list "$ISO_CLAUDE_ADDRS")"
+  shut "${first%% *}:80" "another port of Claude's service"
+  say "nothing but Claude's service:$(printf ' %s' $(list "$ISO_CLAUDE_ADDRS")); no resolver; IPv6 $v6; gateway $gw refused"
+  exit 0
+fi
 say "internet only: resolvers$dns; IPv6 $v6; gateway $gw refused"

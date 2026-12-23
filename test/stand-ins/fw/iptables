@@ -8,6 +8,9 @@ case "$1" in
     [ "$s" = "$COUNTED" ] && c=$n
     echo "$c 0 REJECT all -- * * 0.0.0.0/0 0.0.0.0/0 match-set $s dst"
   done
+  # The rule at the end, which names no set.
+  [ "$COUNTED_REST" = 1 ] && echo "$n 0 REJECT all -- * * 0.0.0.0/0 0.0.0.0/0 reject-with icmp-admin-prohibited"
+  echo "$n 0 REJECT udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:53"
   ;;
 *) echo "iptables $*" >>"$T/log" ;;
 esac
