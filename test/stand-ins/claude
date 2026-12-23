@@ -43,6 +43,10 @@ for line in sys.stdin:
     if "EXIT" in msg:
         sys.stderr.write("it broke\n")
         sys.exit(3)
+    if "HELPER" in msg:  # something of it goes on after its turn
+        say({"type": "system", "subtype": "background_tasks_changed", "tasks": [{"task_id": "a1"}]})
+    if "HELPED" in msg:
+        say({"type": "system", "subtype": "background_tasks_changed", "tasks": []})
     if "BUSY" in msg:
         continue
     if "SHOWTOKEN" in msg:

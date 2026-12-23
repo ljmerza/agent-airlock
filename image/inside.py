@@ -2,7 +2,9 @@
 
   inside.py run    starts Claude Code headless, passes it each message from /iso-in/inbox, writes what it says to
                    /iso-out/events.jsonl, warns it near the end, ends it at its time or on /iso-in/stop, and keeps
-                   what it left uncommitted as a patch. Exit: 40 time up, 41 stopped, 42 Claude Code ended by itself.
+                   what it left uncommitted as a patch. It ends too when its last word is ISO_LINGER minutes old and
+                   nothing further was told (0: it waits on). A later end in /iso-in/end is more time, given by the owner.
+                   Exit: 40 time up, 41 stopped, 42 Claude Code ended by itself, 43 finished.
   inside.py patch <folder> <base> <out>
                    only the patch, for a container that ended without taking it.
 """
@@ -20,7 +22,7 @@ import time
 
 IN = os.environ.get("ISO_IN", "/iso-in")
 OUT = os.environ.get("ISO_OUT", "/iso-out")
-EXIT_TIME, EXIT_STOP, EXIT_AGENT = 40, 41, 42
+EXIT_TIME, EXIT_STOP, EXIT_AGENT, EXIT_FINISHED = 40, 41, 42, 43
 EVENTS_MAX = 100 * 1024 * 1024
 LINE_MAX = 4 * 1024 * 1024
 PATCH_MAX = 20 * 1024 * 1024
@@ -152,6 +154,47 @@ def inbox(after):
     return found
 
 
+def later_end(end):
+    """The end the owner's command wrote since, where it is later than [end]."""
+    try:
+        with open(os.path.join(IN, "end"), encoding="ascii") as f:
+            return max(end, float(int(f.read(12))))
+    except (OSError, ValueError):
+        return end
+
+
+class Quiet:
+    """Since when it has had nothing to do: its turn is over, no message waits, and nothing it left running (a helper, a
+    command in the background, whose end wakes it) goes on."""
+
+    def __init__(self):
+        self.since, self.tasks = None, []
+
+    def told(self):
+        self.since = None
+
+    def heard(self, ev, now):
+        if not isinstance(ev, dict):
+            return
+        kind = ev.get("type")
+        if kind == "result":
+            self.since = now
+        elif kind in ("assistant", "user"):
+            self.since = None
+        elif ev.get("subtype") == "background_tasks_changed":
+            self.tasks = ev.get("tasks") or []
+            if self.since is not None:
+                self.since = now
+
+    def is_over(self, minutes, now):
+        return minutes > 0 and self.since is not None and not self.tasks and now - self.since >= minutes * 60
+
+
+def minutes_words(seconds):
+    n = max(1, round(seconds / 60))
+    return "%d minute%s" % (n, "" if n == 1 else "s")
+
+
 def kill_all(proc):
     """Claude Code and everything it started, so nothing writes while the patch is taken."""
     if os.environ.get("ISO_KILL_ALL") == "1":  # only in the container: it is every process of this user
@@ -188,6 +231,9 @@ def run():
     folders = json.loads(os.environ.get("ISO_FOLDERS") or "[]") or [cwd]
     end = float(os.environ["ISO_END"])
     warn = float(os.environ["ISO_WARN"])
+    lead = end - warn
+    linger = float(os.environ.get("ISO_LINGER") or 0)
+    quiet = Quiet()
     while not os.path.exists(os.path.join(IN, "go")):  # the command checks the container first
         if time.time() > end or os.path.exists(os.path.join(IN, "stop")):
             return EXIT_STOP
@@ -237,19 +283,31 @@ def run():
         for n, text in inbox(seen):
             seen = n
             events.add(iso="asked", content=text, n=n)
+            quiet.told()
             send(text)
         now = time.time()
+        later = later_end(end)
+        if later > end:
+            more, end = later - end, later
+            words = "From Agent Airlock: you were given %s more. Your time ends in %s now." % (minutes_words(more), minutes_words(end - now))
+            events.add(iso="more", content=words, endBy=int(end * 1000), told=warned)
+            if warned:  # it was told to wrap up: that no longer holds
+                quiet.told()
+                send(words)
+            warned, warn = False, end - min(lead, (end - now) / 3)
         if not warned and warn <= now < end:
             warned = True
-            left = max(1, round((end - now) / 60))
-            words = ("From Agent Airlock: your time ends in %d minute%s. Commit what is worth keeping, "
-                     "and write your report now." % (left, "" if left == 1 else "s"))
+            words = ("From Agent Airlock: your time ends in %s. Commit what is worth keeping, "
+                     "and write your report now." % minutes_words(end - now))
             events.add(iso="warned", content=words)
+            quiet.told()
             send(words)
         if now >= end:
             why = EXIT_TIME
         elif os.path.exists(os.path.join(IN, "stop")):
             why = EXIT_STOP
+        elif quiet.is_over(linger, now) and not inbox(seen):
+            why = EXIT_FINISHED
         if select.select([fd], [], [], 0 if why else 0.3)[0]:
             data = os.read(fd, 65536)
             if not data:
@@ -258,9 +316,11 @@ def run():
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 try:
-                    events.add(ev=json.loads(line))
+                    ev = json.loads(line)
                 except ValueError:
-                    pass
+                    continue
+                events.add(ev=ev)
+                quiet.heard(ev, time.time())
             if len(buf) > LINE_MAX:
                 buf = b""
         elif proc.poll() is not None:

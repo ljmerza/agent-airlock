@@ -34,16 +34,17 @@ started and removed with it.
 | `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last three](#how-far-it-reaches-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
+| `airlock_more` | `{ id, minutes? }`: [more time](#its-end-and-more-time), 15 minutes unless said | **asks** (but see always) |
 | `airlock_stop` | `{ id }`: ends it and removes its container | **asks** (but see always) |
 
-Start, tell and stop are marked destructive. Unless you turned [always](#using-isolated-sessions-off-can-always) on, a
+Start, tell, more and stop are marked destructive. Unless you turned [always](#using-isolated-sessions-off-can-always) on, a
 `tool.check` hook turns any allow (a rule or a mode) into an ask, so the person says yes each time. A deny still stands. Where nobody can be asked, Claude Code itself turns that ask into a
 deny. A call that is only asked about (a plugin's query) or would go straight out without a prompt (a settings hook's
 own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fails, it denies.
 
-The guide tells the model to use the tools, never the command's `run`, `tell` or `stop` in a shell. As a
+The guide tells the model to use the tools, never the command's `run`, `tell`, `more` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
-the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell` or `stop`,
+the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell`, `more` or `stop`,
 or by `setup`, a new `limit`, `sites add` or `remove`, or `copies remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
@@ -52,7 +53,7 @@ The start tool tells the model to start one only when the owner asked for it or 
 and to give it a git copy made as the guide says, never the real folder.
 
 **A pane** (`Agent Airlock`) that opens when a start succeeds. It shows the id, the folder, the minutes left and the
-latest steps, coloured by kind. Its Stop button asks for confirmation in Claude Code's own dialog before it stops anything.
+latest steps, coloured by kind. Its Stop button asks for confirmation in Claude Code's own dialog before it stops anything. With 10 minutes or less to go, another gives it 15 more.
 If the pane can't be shown (a narrow terminal) the start's result says so and points to `/airlock watch`.
 The steps come from `watch --json`, run in the background from the session's start. Each time a session is followed,
 the command replays it from the start. Where a step line carries the command's `key`, the mod skips the keys it has
@@ -82,15 +83,15 @@ compared with everything running on this machine, whoever started it. Lowering i
 
 The option `tellSessions` in `/config`, or `/airlock context off|can|always` for this session only:
 
-- **off** (the default): sessions are told nothing. The tools are still there, and start, tell and stop ask.
-- **can**: Claude is told it may use an isolated session when you ask or agree. Start, tell and stop ask.
+- **off** (the default): sessions are told nothing. The tools are still there, and start, tell, more and stop ask.
+- **can**: Claude is told it may use an isolated session when you ask or agree. Start, tell, more and stop ask.
 - **always**: you say yes beforehand. Claude is told to use isolated sessions, without asking each time, for work it
   would hand to a sub-agent or that can run by itself, to check it and to bring it back (a push or pull request still
   needs your yes). Small things, and what needs the real folder, a sign-in or your local network, it does itself.
 
 **What always means.** Agents start by themselves, up to the limit, and each uses your plan. Start no longer asks, and
 when the folder to change is the project folder or a [copy](#copies) Airlock made, and every `--read` folder is such
-a copy (any other asks). Nor do tell and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
+a copy (any other asks). Nor do tell, more and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
 Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks.
 
 In this mode it always works on a copy, so it never has your real folder to change. A `--read` of a real folder, your
@@ -173,6 +174,17 @@ cargo, go and most others do use them; Java and Maven need their own settings, a
 
 The door goes when the session does; should nothing remove it, it ends by itself about half a minute after the session's container.
 
+## Its end, and more time
+
+A session ends when you or Claude stop it, when its time is up, or **by itself, 10 minutes after its last word** if it is told nothing
+further. Another number: `--linger <minutes>` in a terminal, the option `lingerMinutes` in the mod; 0 means it stays until it is stopped or its
+time is up. While something it left running goes on (a helper, a command in the background), the 10 minutes don't count, so a server it
+forgot to end keeps it until its time is up. Ending so is as good as a stop: the work is kept the same way, and `watch` exits with 0 or 10.
+
+`agent-airlock more <id> [minutes]`, `airlock_more`, or the pane's button gives a running session more time: 15 minutes unless said, 240 in
+all. It is told so if it had been warned. The two hard stops (root's timer in the container, Docker's health check) read the new
+end from a file on a mount that is read-only in there, and never go past 240 minutes. The session can't write it, so it can't give itself time.
+
 ## Copies
 
 `run --copy` (the tool's default, and always so in always mode) makes a clone of the last commit of the project's
@@ -194,14 +206,14 @@ a session wrote, which needs `jq` and much care in a shell.
 
 ```
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--no-internet | --sites <list>] [--clean] [--json] "<task>"
-agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] [--json] "<task>"
+agent-airlock watch <id> [--json] | tell <id> "<message>" | more <id> [minutes] | stop <id>
 agent-airlock copies | copies remove <id> [--force]
 agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--no-internet`, `--sites`, `--clean` and `copies --json`.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--linger`, `more`, `--no-internet`, `--sites`, `--clean` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
@@ -231,7 +243,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
   it yourself and send nothing.
 - **Time:** 30 minutes unless said, at most 240. The agent is warned 10 minutes before (a third of the time, under 30
   minutes). At the end what it left uncommitted is kept as a patch. A root process in the container ends it 2 minutes
-  after its time, and Docker's health check does 30 seconds after that.
+  after its time, and Docker's health check does 30 seconds after that. [Its end, and more time](#its-end-and-more-time) says the rest.
 - **End check:** hooks, `.claude` settings, skills, commands and agents, `.mcp.json`, `.envrc`, git config and hooks,
   editor tasks and the like that are new or changed are moved aside and the originals put back. Compose files,
   Dockerfiles, services, workflows, `bin/*` and CLAUDE.md are reported.

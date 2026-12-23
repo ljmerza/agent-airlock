@@ -31,10 +31,11 @@ async function session($: Engine, on: On, o: FakeOptions & { verdict?: Partial<T
 const slash = async ($: Engine, args: string, kind?: 'composer' | 'sdk' | 'bridge') => (await $.command.run(typed(args, kind))).text ?? ''
 const check = async ($: Engine, name: string, input: Record<string, unknown> = {}) =>
   (await $.tool.check({ tool: tool(name), input, tool_use_id: 'toolu_check' })).decision
-/** What start, then tell and stop of [id], come to. */
+/** What start, then tell, more and stop of [id], come to. */
 const acting = async ($: Engine, id = ID) => [
   await check($, 'airlock_start', { folder: PROJECT, task: 'x' }),
   await check($, 'airlock_tell', { id, message: 'go on' }),
+  await check($, 'airlock_more', { id }),
   await check($, 'airlock_stop', { id }),
 ]
 const begin = ($: Engine) => run($, 'airlock_start', { folder: '/tmp/copy', task: 'x' })
@@ -50,7 +51,7 @@ for (const [name, options] of [['off', OFF], ['can', CAN]] as const) {
   test(`${name}: start, tell and stop all ask, this session’s own too`, options, async ($, on) => {
     await session($, on)
     await begin($)
-    expect(await acting($)).toEqual(['ask', 'ask', 'ask'])
+    expect(await acting($)).toEqual(['ask', 'ask', 'ask', 'ask'])
   })
 
   test(`${name}: a call to the Agent tool goes through`, options, async ($, on) => {
@@ -65,7 +66,7 @@ test('always: start doesn’t ask; tell and stop don’t for what this session s
   expect(await check($, 'airlock_start', { folder: PROJECT })).toBe('allow')
   expect(await check($, 'airlock_tell', { id: ID, message: 'x' })).toBe('ask')
   await begin($)
-  expect(await acting($)).toEqual(['allow', 'allow', 'allow'])
+  expect(await acting($)).toEqual(['allow', 'allow', 'allow', 'allow'])
 })
 
 test('always: tell and stop for any other session still ask, one it only watched too', ALWAYS, async ($, on) => {
@@ -73,7 +74,7 @@ test('always: tell and stop for any other session still ask, one it only watched
   await begin($)
   await $.command.run(typed(`watch ${OTHER}`))
   await clock.settle()
-  expect(await acting($, OTHER)).toEqual(['allow', 'ask', 'ask'])
+  expect(await acting($, OTHER)).toEqual(['allow', 'ask', 'ask', 'ask'])
   expect(await check($, 'airlock_stop')).toBe('ask')
 })
 
@@ -81,7 +82,7 @@ test('always: under another session id (after /clear) what was started before as
   const { cleared } = await session($, on)
   await begin($)
   cleared()
-  expect(await acting($)).toEqual(['allow', 'ask', 'ask'])
+  expect(await acting($)).toEqual(['allow', 'ask', 'ask', 'ask'])
 })
 
 test('always: Bash running the command still asks', ALWAYS, async ($, on) => {
@@ -95,7 +96,7 @@ for (const [name, options] of [['off', OFF], ['can', CAN], ['always', ALWAYS]] a
   test(`${name}: a deny rule wins`, options, async ($, on) => {
     await session($, on, { verdict: { decision: 'deny', reason: 'no', rule: 'mcp__agent-airlock__airlock_start' } })
     await begin($)
-    expect(await acting($)).toEqual(['deny', 'deny', 'deny'])
+    expect(await acting($)).toEqual(['deny', 'deny', 'deny', 'deny'])
   })
 }
 
@@ -107,7 +108,7 @@ for (const [what, verdict] of [
   test(`always: ${what} still asks`, ALWAYS, async ($, on) => {
     await session($, on, { verdict })
     await begin($)
-    expect(await acting($)).toEqual(['ask', 'ask', 'ask'])
+    expect(await acting($)).toEqual(['ask', 'ask', 'ask', 'ask'])
   })
 }
 
@@ -148,7 +149,7 @@ for (const word of ['off', 'can']) {
     await session($, on)
     await begin($)
     await slash($, `context ${word}`)
-    expect(await acting($)).toEqual(['ask', 'ask', 'ask'])
+    expect(await acting($)).toEqual(['ask', 'ask', 'ask', 'ask'])
     expect(await agent($, 'refactor it')).toContain('the sub-agent ran')
   })
 }

@@ -125,7 +125,7 @@ class Setup(Case):
         self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
         self.assertNotIn(TOKEN, self.read(os.path.join(self.tmp, "docker", "calls.jsonl")))
         self.assertEqual(json.loads(self.read(os.path.join(self.tmp, "docker", "context.json"))),
-                         ["Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py"])
+                         ["Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py", "until.sh"])
 
     def test_token_out_of_the_whole_output_of_setup_token(self):
         wrapped = "\x1b[32m\u2713\x1b[0m Created\n Your OAuth token (valid for 1 year):\n\n %s\n %s\n\n Store this token securely.\n" % (TOKEN[:30], TOKEN[30:])
@@ -209,6 +209,7 @@ class Container(Case):
         self.assertEqual(env["HTTPS_PROXY"], "")
         self.assertEqual(int(env["ISO_END"]) - int(env["ISO_WARN"]), 600)
         self.assertEqual(int(env["ISO_HARD"]) - int(env["ISO_END"]), 120)
+        self.assertEqual((int(env["ISO_MOST"]) - int(env["ISO_HARD"]), env["ISO_GRACE"], env["ISO_LINGER"]), (210 * 60, "120", "10"))
         everything = json.dumps(self.calls())
         self.assertNotIn(TOKEN, everything)
         self.assertNotIn("SECRET-TASK", everything)
@@ -981,6 +982,105 @@ class Whole(Case):
         self.assertEqual(helper[helper.index("--network") + 1], "none")
         self.assertEqual(helper[helper.index("--cap-drop") + 1], "ALL")
         self.assertIn("new.txt", self.read(self.run_dir(ref, "left.patch")))
+
+
+class ItsOwnEnd(Case):
+    """Finishing by itself, and more time."""
+
+    def begin(self, task="Fix it.", *flags, **env):
+        self.setup_done()
+        self.folder = self.copy()
+        self.ref = self.start(self.folder, task, *flags, FAKE_AGENT="1", **env)["ref"]
+        return self.ref
+
+    def exit_code(self):
+        found = glob.glob(os.path.join(self.tmp, "docker", "exit-*"))
+        return self.read(found[0]).strip() if found else ""
+
+    def test_it_finishes_by_itself_after_its_last_word(self):
+        ref = self.begin("WORK", FAKE_LINGER="1.5")
+        self.said(ref, '"result"')
+        self.cmd("tell", ref, "and this")
+        self.said(ref, '"result"', 2)
+        self.until(lambda: self.exit_code() == "43")
+        rows = self.lines(self.cmd("watch", ref, "--json", code=0))
+        ended = [r for r in rows if r["step"] == "ended"][0]
+        self.assertEqual(ended["cause"], "finished")
+        self.assertIn("it finished: nothing more was told it for 10 minutes", ended["why"])
+        self.assertIn("kept as", ended["why"], "its uncommitted work is kept as ever")
+        self.assertEqual(self.calls("run")[1:], [], "the patch taken inside is used")
+        self.assertEqual(self.left("c-*", "d-*", "n-*"), 0)
+
+    def test_finished_with_something_found_is_10(self):
+        ref = self.begin("PLANT", FAKE_LINGER="0.5")
+        self.until(lambda: self.exit_code() == "43")
+        self.cmd("watch", ref, code=10)
+
+    def test_it_stays_while_something_of_it_goes_on_or_it_is_told_to(self):
+        ref = self.begin("HELPER", FAKE_LINGER="0.5")
+        self.said(ref, '"result"')
+        time.sleep(1.5)
+        self.assertEqual(self.exit_code(), "")
+        self.cmd("tell", ref, "HELPED")
+        self.until(lambda: self.exit_code() == "43")
+
+    def test_zero_stays_and_words_for_linger(self):
+        ref = self.begin("x", "--linger", "0")
+        self.assertIn("ISO_LINGER=0", self.calls("run")[0])
+        self.said(ref, '"result"')
+        time.sleep(1)
+        self.assertEqual(self.exit_code(), "")
+        for bad in ("-1", "241", "1.5", "x", ""):
+            self.cmd("run", "--folder", self.folder, "--linger", bad, stdin="x", code=2)
+
+    def test_more_time_holds_inside_and_out(self):
+        ref = self.begin("x", "--minutes", "20", FAKE_SECONDS="4")
+        self.said(ref, '"warned"')
+        before = json.loads(self.read(self.run_dir(ref, "run.json")))
+        self.assertIn("5 more minutes: it stops at", self.cmd("more", ref, "5").stdout)
+        r = json.loads(self.read(self.run_dir(ref, "run.json")))
+        self.assertEqual((r["endBy"] - before["endBy"], r["minutes"]), (300000, 25))
+        for box in ("in", "door-in"):
+            self.assertEqual(self.read(self.run_dir(ref, box, "end")), "%d\n" % (r["endBy"] // 1000))
+        self.said(ref, '"more"')
+        time.sleep(3)
+        self.assertEqual(self.exit_code(), "", "its first end has passed")
+        self.cmd("stop", ref)
+        rows = self.lines(self.cmd("watch", ref, "--json"))
+        [more] = [x for x in rows if x["step"] == "time"]
+        self.assertEqual(more["endBy"], r["endBy"] // 1000 * 1000)
+        self.assertIn("you were given", more["content"])
+        self.assertIn("key", more)
+
+    def test_240_minutes_in_all(self):
+        self.setup_done()
+        ref = self.start(self.copy(), "x", "--minutes", "200")["ref"]
+        r = json.loads(self.cmd("more", ref, "--json").stdout)
+        self.assertEqual(r["endBy"] - r["startedTime"], 215 * 60000)
+        self.assertIn("25 more minutes (the most there is)", self.cmd("more", ref, "100").stdout)
+        self.assertIn("the most there is: 240 minutes", self.cmd("more", ref, code=1).stderr)
+        self.assertEqual(json.loads(self.read(self.run_dir(ref, "run.json")))["endBy"] - r["startedTime"], 240 * 60000)
+        for bad in ([ref, "0"], [ref, "241"], [ref, "x"], [ref, "-5"], [], [ref, "1", "2"]):
+            self.cmd("more", *bad, code=2)
+        self.cmd("stop", ref)
+        self.assertIn("It has ended", self.cmd("more", ref, code=1).stderr)
+        self.cmd("more", "11111111-2222-3333-4444-555555555555", code=1)
+
+    def test_the_hard_stop_follows_the_owners_word_alone(self):
+        def until(text, hard=1000):
+            with tempfile.TemporaryDirectory() as d:
+                if text is not None:
+                    self.write(d, "end", text)
+                script = self.read(os.path.join(ROOT, "image", "until.sh")).replace("/iso-in/end", d + "/end")
+                r = subprocess.run(["sh", "-c", script], capture_output=True, text=True,
+                                   env={"PATH": "/usr/bin:/bin", "ISO_HARD": str(hard), "ISO_GRACE": "120", "ISO_MOST": "5000"})
+                return r.stdout
+        self.assertEqual(until(None), "1000\n")
+        self.assertEqual(until("2000\n"), "2120\n")
+        self.assertEqual(until("500\n"), "1000\n", "never earlier")
+        self.assertEqual(until("99999999999999999999"), "5000\n", "never past the most there is")
+        for junk in ("", "x", "-5", "12a", "$(id)", "1 2", "\n"):
+            self.assertEqual(until(junk), "1000\n", junk)
 
 
 class Firewall(unittest.TestCase):

@@ -3,12 +3,12 @@ import { expect, mock, test } from 'claude-code/testing'
 import { engine, MISSING, OPTIONS, run, said } from './engine'
 import { COPY, FAKE, ID, installFake } from './fake'
 
-test('session start registers the six tools and the command', OPTIONS, async ($, on) => {
+test('session start registers the seven tools and the command', OPTIONS, async ($, on) => {
   const got = engine(on)
   installFake(on)
   mock.clock(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect([...got.tools].sort()).toEqual(['airlock_guide', 'airlock_start', 'airlock_status', 'airlock_stop', 'airlock_tell', 'airlock_watch'])
+  expect([...got.tools].sort()).toEqual(['airlock_guide', 'airlock_more', 'airlock_start', 'airlock_status', 'airlock_stop', 'airlock_tell', 'airlock_watch'])
   expect(got.commands).toEqual(['airlock'])
 })
 
@@ -28,7 +28,7 @@ test('airlock_guide hands over the guide, and says to use the tools, never the s
   expect(r).toContain(`A start won’t go now. One already runs`)
   expect(r).toContain('AGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION')
   expect(r).toContain('airlock_start')
-  expect(r).toContain(`never ${FAKE} run, tell or stop in a shell`)
+  expect(r).toContain(`never ${FAKE} run, tell, more or stop in a shell`)
 })
 
 test('airlock_start hands over no_internet and clean, each by itself, and says what the command answered', OPTIONS, async ($, on) => {
@@ -166,6 +166,30 @@ for (const [name, args] of [
   })
 }
 
+test('airlock_more gives more time and says until when; a wrong id or number is refused', OPTIONS, async ($, on) => {
+  engine(on)
+  const calls = installFake(on)
+  mock.clock(on)
+  expect(said(await run($, 'airlock_more', { id: ID, minutes: 40 }))).toMatch(/^It has more time: it stops at \d\d:\d\d at the latest\.$/)
+  expect(calls.at(-1)?.argv).toEqual([FAKE, 'more', ID, '40', '--json'])
+  await run($, 'airlock_more', { id: ID })
+  expect(calls.at(-1)?.argv).toEqual([FAKE, 'more', ID, '--json'])
+  expect((await run($, 'airlock_more', { id: 'nope' })).deny).toContain('That isn’t a session')
+  const before = calls.length
+  for (const minutes of [0, -5, 1.5, '20', null]) expect((await run($, 'airlock_more', { id: ID, minutes })).deny, String(minutes)).toContain('whole number')
+  expect(calls).toHaveLength(before)
+})
+
+for (const [value, handed] of [['0', ['--linger', '0']], ['25', ['--linger', '25']], ['', []], ['soon', []], ['999', []]] as const) {
+  test(`the lingerMinutes option "${value}" is handed over as ${handed.join(' ') || 'nothing'}`, { options: { command: FAKE, lingerMinutes: value } }, async ($, on) => {
+    engine(on)
+    const calls = installFake(on)
+    mock.clock(on)
+    await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x' })
+    expect(calls.find((c) => c.argv[1] === 'run')?.argv.slice(5)).toEqual([...handed, '--json'])
+  })
+}
+
 test('airlock_stop stops it; a wrong id is refused', OPTIONS, async ($, on) => {
   engine(on)
   const calls = installFake(on)
@@ -184,11 +208,12 @@ test('a missing command: clear words for every tool, one try each', MISSING, asy
     ['airlock_guide', {}],
     ['airlock_start', { folder: '/tmp/copy', task: 'x' }],
     ['airlock_tell', { id: ID, message: 'hi' }],
+    ['airlock_more', { id: ID }],
     ['airlock_stop', { id: ID }],
   ] as const) {
     expect((await run($, name, args)).deny).toContain('The Agent Airlock command “/no/such/cmd” could not be run')
   }
-  expect(calls).toHaveLength(5)
+  expect(calls).toHaveLength(6)
 })
 
 test('a timeout told only by the time it took (no "timed out" in the error) is still a timeout', OPTIONS, async ($, on) => {

@@ -156,6 +156,8 @@ elif what == "run":
             now = time.time()
             inner["ISO_END"] = str(now + float(os.environ["FAKE_SECONDS"]))
             inner["ISO_WARN"] = str(now + float(os.environ["FAKE_SECONDS"]) / 2)
+        if os.environ.get("FAKE_LINGER"):  # in seconds
+            inner["ISO_LINGER"] = str(float(os.environ["FAKE_LINGER"]) / 60)
         p = subprocess.Popen(["sh", "-c", '"$0" "$1" run; echo $? > "$2"', sys.executable, INSIDE, os.path.join(D, "exit-" + name)],
                              env=inner, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=open(os.path.join(D, "inside-" + name + ".log"), "w"), start_new_session=True)

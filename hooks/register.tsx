@@ -1,8 +1,8 @@
 // Agent Airlock: runs a separate Claude Code in a Docker container on one folder. The mod's own command
 // (bin/agent-airlock, or the one the `command` option names) does all of the isolation (container, folder rules,
 // network, time limit, end check); this module only runs it, shows what it prints, and decides nothing about safety.
-// Its tools that act (start, tell, stop) go to the person's permission ask, and so does a shell command that runs
-// the command's run, tell, stop, setup or a new limit. The one exception is "always" mode, which only the person turns
+// Its tools that act (start, tell, more, stop) go to the person's permission ask, and so does a shell command that runs
+// the command's run, tell, more, stop, setup or a new limit. The one exception is "always" mode, which only the person turns
 // on: there a session always works on a copy the command makes, start doesn't ask when that is of the project or of
 // such a copy and it reads only such copies, nor do tell and stop for a session this Claude session started, and a call to the Agent tool is sent
 // back once towards airlock_start.
@@ -31,12 +31,16 @@ const GUIDE_TOOL = 'mcp__agent-airlock__airlock_guide'
 const START_TOOL = 'mcp__agent-airlock__airlock_start'
 const WATCH_TOOL = 'mcp__agent-airlock__airlock_watch'
 const TELL_TOOL = 'mcp__agent-airlock__airlock_tell'
+const MORE_TOOL = 'mcp__agent-airlock__airlock_more'
 const STOP_TOOL = 'mcp__agent-airlock__airlock_stop'
 const STATUS_TOOL = 'mcp__agent-airlock__airlock_status'
 /** The name of the mod's own command, in its bin folder. */
 const OWN_COMMAND = 'agent-airlock'
 /** The tools that act: each one is put to the person, except where "always" mode covers it. */
-const ASKING = [START_TOOL, TELL_TOOL, STOP_TOOL]
+const ASKING = [START_TOOL, TELL_TOOL, MORE_TOOL, STOP_TOOL]
+/** The minutes the pane's button gives, and from how many minutes left it shows. */
+const MORE_MINUTES = 15
+const MORE_FROM = 10
 /** `/airlock context off|can|always` for this session; a null mode leaves it to the `tellSessions` option. */
 const contextAtom = atom({ plugin: 'agent-airlock', key: 'context' } as const, { mode: null, session: '' } as IsoContext, {
   shape: 'context-2',
@@ -105,10 +109,10 @@ const TOOL_SPECS = {
   },
   watch: {
     description:
-      'Get what the isolated session did since you last asked: one line per step (started, asked, says, tool, failed, problem, ' +
+      'Get what the isolated session did since you last asked: one line per step (started, asked, says, tool, failed, problem, time, ' +
       'waiting, report, reached, ended, checks), and how it ended once it has. Waits a few seconds at most. ' +
       OWN_WORDS +
-      ' A `waiting` line means it waits for you: answer with airlock_tell, or stop it with airlock_stop.',
+      ' A `waiting` line means it waits for you: answer with airlock_tell, or stop it with airlock_stop (left alone, it ends by itself after a while).',
     inputSchema: {
       type: 'object',
       properties: { id: { type: 'string', description: 'The id airlock_start returned.' } },
@@ -127,6 +131,20 @@ const TOOL_SPECS = {
         message: { type: 'string', description: 'The message, or the number of a choice.' },
       },
       required: ['id', 'message'],
+      additionalProperties: false,
+    },
+  },
+  more: {
+    description:
+      'Give the isolated session more time before its time is up: 15 minutes unless you say, 240 in all at most. For work that is going ' +
+      'well and needs longer, not for one that is stuck.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The id airlock_start returned.' },
+        minutes: { type: 'integer', minimum: 1, maximum: 240, description: 'How many more minutes (15 when absent).' },
+      },
+      required: ['id'],
       additionalProperties: false,
     },
   },
@@ -216,6 +234,8 @@ let readyAt = 0
 let maxOption = ''
 /** The number in force, as last heard: the option, else what the command said; '' while unknown. */
 let inForce = ''
+/** The `lingerMinutes` option; '' for the command's own number. */
+let linger = ''
 /** The `copiesFolder` option: where copies are made; '' for the command's own place. */
 let copiesFolder = ''
 /** The start calls allowed without an ask: each works on a copy, whatever its mode is by the time it runs. */
@@ -270,7 +290,7 @@ async function call($: EngineInterface, args: string[], init: { stdin?: string; 
 }
 
 /**
- * Whether a shell command runs the command's `run`, `tell` or `stop` (or `setup`, or a new `limit`, which
+ * Whether a shell command runs the command's `run`, `tell`, `more` or `stop` (or `setup`, or a new `limit`, which
  * change what a start may do), by the configured command's name or the mod's own, and any path to it.
  */
 function runsActing(command: string): boolean {
@@ -279,7 +299,7 @@ function runsActing(command: string): boolean {
   const line = command.replace(/\\\r?\n/g, ' ')
   const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+remove\\b|sites\\s+(?:add|remove)\\b`
   return new RegExp(
-    `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|stop\\b|${settings})`,
+    `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|more\\b|stop\\b|${settings})`,
   ).test(line)
 }
 
@@ -423,6 +443,7 @@ async function absorb($: EngineInterface, id: string, raws: string[], pass: Pass
             if (t.ord === steps && lastStep && (lastStep.kind !== t.line?.kind || lastStep.time !== t.time)) replayOff = true
           }
           if (!isNew) continue
+          endBy = t.endBy ?? endBy
           steps = Math.max(steps, t.ord)
           lastStep = { kind: t.line?.kind ?? '', time: t.time ?? 0 }
           // A report belongs to the turn its waiting line ends: only a new step of work makes a wait new again.
@@ -705,6 +726,22 @@ async function openPane($: EngineInterface): Promise<string> {
   }
 }
 
+/** Gives [id] more time; what the command said, and the pane's minutes left with it. */
+async function moreTime($: EngineInterface, id: string, minutes: number | undefined): Promise<Ran> {
+  const r = await call($, ['more', id, ...(minutes === undefined ? [] : [String(minutes)]), '--json'], { timeoutMs: 60_000 })
+  if (!r.ok) return r
+  let endBy: unknown
+  try {
+    endBy = (JSON.parse(r.stdout.trim()) as { endBy?: unknown }).endBy
+  } catch {
+    // A command that printed no JSON: its words are the answer.
+  }
+  if (typeof endBy !== 'number') return r
+  const at = endBy
+  await changeRun($, id, (run) => ({ ...run, endBy: at }))
+  return { ok: true, stdout: `It has more time: it stops at ${hourMinute(at)} at the latest.` }
+}
+
 /** The pane's Stop: the person confirms in the engine's own dialog first. */
 async function confirmStop($: EngineInterface, id: string): Promise<void> {
   let pick: string
@@ -718,7 +755,14 @@ async function confirmStop($: EngineInterface, id: string): Promise<void> {
   $.ui.toast(done.ok ? 'Isolated session stopped.' : done.why)
 }
 
-/** What the check on start, tell and stop answers when it fails: a deny. */
+/** The pane's button for more time: the person's own press is the yes. */
+async function giveMore($: EngineInterface, id: string): Promise<void> {
+  const r = await moreTime($, id, MORE_MINUTES)
+  $.ui.toast(r.ok ? r.stdout : r.why)
+  $.ui.invalidate('ui.render')
+}
+
+/** What the check on start, tell, more and stop answers when it fails: a deny. */
 export const actingCheckFailed = () => ({ decision: 'deny' as const, reason: 'Agent Airlock could not check this call.' })
 
 /** What the check on a shell command answers when it fails: an ask, so a command it couldn't read goes to the person. */
@@ -737,6 +781,8 @@ export const register: Register = (on, options) => {
   maxOption = typeof options.maxSessions === 'string' && LIMITS.includes(options.maxSessions) ? options.maxSessions : ''
   inForce = maxOption
   copiesFolder = typeof options.copiesFolder === 'string' ? options.copiesFolder.trim() : ''
+  const stay = typeof options.lingerMinutes === 'string' ? options.lingerMinutes.trim() : ''
+  linger = /^\d{1,3}$/.test(stay) && Number(stay) <= 240 ? stay : ''
   sentBack.clear()
   unaskedStarts.clear()
   also = typeof options.tellSessionsAlso === 'string' ? options.tellSessionsAlso.trim() : ''
@@ -770,6 +816,12 @@ export const register: Register = (on, options) => {
       name: 'airlock_tell',
       description: TOOL_SPECS.tell.description,
       inputSchema: TOOL_SPECS.tell.inputSchema,
+      isDestructive: true,
+    })
+    await $.tool.register({
+      name: 'airlock_more',
+      description: TOOL_SPECS.more.description,
+      inputSchema: TOOL_SPECS.more.inputSchema,
       isDestructive: true,
     })
     await $.tool.register({
@@ -807,8 +859,8 @@ export const register: Register = (on, options) => {
     return { sections: [...composed.sections, { id: 'agent-airlock:tools', text, scope: 'session' as const }] }
   })
 
-  // Start, tell and stop go to a person: a rule or a mode that would allow them becomes an ask. In "always" mode they
-  // are allowed instead (tell and stop only for this session's own), unless a rule, a hook, another mod or the
+  // Start, tell, more and stop go to a person: a rule or a mode that would allow them becomes an ask. In "always" mode they
+  // are allowed instead (tell, more and stop only for this session's own), unless a rule, a hook, another mod or the
   // organization asks. Where nobody
   // can be asked, the engine itself makes that ask a deny ("Where nobody can be asked it is a deny": ToolCheckResult's
   // `plugin` doc in the API types), so this hook doesn't second-guess `approver`. A call with no tool_use_id is asked
@@ -852,7 +904,7 @@ export const register: Register = (on, options) => {
     return { deny: SENT_BACK }
   }).catch(($, e, next) => next(e))
 
-  // A shell command (Bash, or a Monitor watch's command) that runs the command's run, tell or stop is the same act:
+  // A shell command (Bash, or a Monitor watch's command) that runs the command's run, tell, more or stop is the same act:
   // it asks too. A deny stands. If this hook fails, it asks.
   on('tool.check', { tool: ['Bash', 'Monitor'] }, async ($, e, next) => {
     const verdict = await next(e)
@@ -870,8 +922,8 @@ export const register: Register = (on, options) => {
     const r = await call($, ['guide', ...maxArgs()], { timeoutMs: 15_000 })
     if (!r.ok) return { deny: r.why }
     return textResult(
-      'Use the tools for steps 4 to 7: airlock_start (4, run), airlock_watch (5, watch), airlock_tell (6) and ' +
-        `airlock_stop (7); never ${cmd} run, tell or stop in a shell. Steps 1-3 and 8 (the copy, the minutes, ` +
+      'Use the tools for steps 4 to 7: airlock_start (4, run), airlock_watch (5, watch), airlock_tell and airlock_more (6) and ' +
+        `airlock_stop (7); never ${cmd} run, tell, more or stop in a shell. Steps 1-3 and 8 (the copy, the minutes, ` +
         'the task, reading the work) are yours, with your own tools. For step 1 give airlock_start the project ' +
         'folder: it makes the copy unless you pass copy false.\n\n' +
         ((await modeNow($)) === 'always'
@@ -907,6 +959,7 @@ export const register: Register = (on, options) => {
     if (e.no_internet === true) args.push('--no-internet')
     if (sites !== null) args.push('--sites', sites.join(','))
     if (e.clean === true) args.push('--clean')
+    if (linger !== '') args.push('--linger', linger)
     args.push('--json')
     // The task goes on stdin, out of the process list.
     const r = await call($, args, { stdin: task, timeoutMs: 6 * 60_000, env: await labelEnv($) })
@@ -973,6 +1026,18 @@ export const register: Register = (on, options) => {
     // A command may try for a while as the session starts, then wait for the answer.
     const r = await call($, ['tell', id], { stdin: message, timeoutMs: 150_000 })
     return r.ok ? textResult(r.stdout.trim() || 'Sent.') : { deny: r.why }
+  }).catch(toolFailed)
+
+  on('tool.run', { tool: MORE_TOOL }, async ($, raw) => {
+    const e = argsOf(raw)
+    const id = typeof e.id === 'string' ? e.id.trim() : ''
+    if (id === '') return { deny: 'airlock_more needs an id.' }
+    const minutes = e.minutes
+    if (minutes !== undefined && (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1)) {
+      return { deny: 'airlock_more: `minutes` is a whole number from 1.' }
+    }
+    const r = await moreTime($, id, minutes)
+    return r.ok ? textResult(r.stdout.trim()) : { deny: r.why }
   }).catch(toolFailed)
 
   on('tool.run', { tool: STOP_TOOL }, async ($, raw) => {
@@ -1067,6 +1132,9 @@ export const register: Register = (on, options) => {
         </Box>
         {!r.end && (
           <Box>
+            {left !== null && left > 0 && left <= MORE_FROM && (
+              <Button key="more" label={`${MORE_MINUTES} more minutes`} onPress={() => giveMore($, r.id)} />
+            )}
             <Button key="stop" label="Stop" onPress={() => confirmStop($, r.id)} />
           </Box>
         )}
@@ -1082,6 +1150,7 @@ const KIND_COLOR: Record<string, 'success' | 'error' | 'warning' | 'permission' 
   tool: 'subtle',
   failed: 'error',
   problem: 'warning',
+  time: 'success',
   waiting: 'permission',
   report: undefined,
   reached: 'subtle',

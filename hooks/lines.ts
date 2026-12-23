@@ -9,7 +9,7 @@ export type Taken = {
   line?: Omit<IsoLine, 'n'>
   /**
    * Which kind of line it is for following: `step` is one of the session's steps (asked, says, tool, failed, problem,
-   * report), which the command lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
+   * time, report), which the command lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
    * never counted as a step); `started`, `waiting`, `reached`, `ended` and `checks` are the command's own lines about the session;
    * `note` is a line that is no JSON.
    */
@@ -20,6 +20,8 @@ export type Taken = {
   time?: number
   /** For `waiting`: what it waits for, to tell a new wait from the same one replayed (its time differs each time). */
   waitingKey?: string
+  /** From a `time` line: when it is stopped at the latest now, after it was given more time. */
+  endBy?: number
   /** From `started`: the session's own facts. */
   started?: { id: string; folder: string; reads: string[]; endBy: number | null }
 }
@@ -42,7 +44,7 @@ export function hourMinute(time: number): string {
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 /** The kinds of step the command lists; any other kind is shown but not counted. */
-const STEP_KINDS = new Set(['asked', 'says', 'tool', 'failed', 'problem', 'report'])
+const STEP_KINDS = new Set(['asked', 'says', 'tool', 'failed', 'problem', 'time', 'report'])
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
 
@@ -117,7 +119,8 @@ export function takeLine(raw: string): Taken {
         more.push('answer with airlock_tell and the number of a choice')
         return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey }
       }
-      return { line: { kind, clock, text: WAITING[waitingFor] ?? waitingFor }, role: 'waiting', waitingKey }
+      const linger = typeof o.linger === 'number' && o.linger > 0 ? ` (left alone, it ends by itself after ${o.linger} min)` : ''
+      return { line: { kind, clock, text: `${WAITING[waitingFor] ?? waitingFor}${linger}` }, role: 'waiting', waitingKey }
     }
     case 'report': {
       const lines = strs(o.lines)
@@ -146,13 +149,13 @@ export function takeLine(raw: string): Taken {
       }
     }
     default: {
-      // asked, says, tool, failed, problem, and any kind a newer command adds (shown, not counted).
+      // asked, says, tool, failed, problem, time, and any kind a newer command adds (shown, not counted).
       const tool = str(o.tool)
       const helper = str(o.helper)
       const content = str(o.content)
       const who = `${helper ? `(helper ${helper}) ` : ''}${tool}`
       const words = tool ? (content ? `${who}: ${content}` : who) : `${who}${content}`
-      return { line: { kind, clock, text: words }, role: STEP_KINDS.has(kind) ? 'step' : 'other', time, ...key }
+      return { line: { kind, clock, text: words }, role: STEP_KINDS.has(kind) ? 'step' : 'other', time, ...key, ...(kind === 'time' && typeof o.endBy === 'number' ? { endBy: o.endBy } : {}) }
     }
   }
 }

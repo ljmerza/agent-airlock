@@ -21,11 +21,11 @@ RUN if getent passwd "$ISO_UID" >/dev/null; then userdel -r "$(getent passwd "$I
  && { getent group "$ISO_GID" >/dev/null || groupadd -g "$ISO_GID" iso; } \
  && useradd -u "$ISO_UID" -g "$ISO_GID" -M -d /iso-home -s /bin/bash iso
 
-COPY entry.sh firewall.sh inside.py door.py /iso-image/
+COPY entry.sh until.sh firewall.sh inside.py door.py /iso-image/
 
 # No setuid or setgid program anywhere; our own scripts root's alone.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
  && chown -R root:root /iso-image /usr/local && chmod -R go-w /iso-image /usr/local \
  && chmod -R a+rX /iso-image \
- && chmod 0755 /iso-image/entry.sh /iso-image/firewall.sh \
+ && chmod 0755 /iso-image/entry.sh /iso-image/until.sh /iso-image/firewall.sh \
  && mkdir -p /iso-home /iso-in /iso-out

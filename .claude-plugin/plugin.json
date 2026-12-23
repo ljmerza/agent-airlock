@@ -23,6 +23,12 @@
       "description": "An absolute path for the copies sessions work on. Empty: ~/airlock.",
       "default": ""
     },
+    "lingerMinutes": {
+      "type": "string",
+      "title": "Minutes a finished session stays",
+      "description": "How long a session stays after its last word when it is told nothing further; then it ends by itself. 0: it stays until it is stopped or its time is up. Empty: 10.",
+      "default": ""
+    },
     "tellSessions": {
       "type": "string",
       "title": "Use isolated sessions",

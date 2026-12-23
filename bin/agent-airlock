@@ -26,10 +26,12 @@ import uuid
 SELF = os.path.realpath(__file__)
 ROOT = os.path.dirname(os.path.dirname(SELF))
 IMAGE_DIR = os.path.join(ROOT, "image")
-IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py")
+IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py", "until.sh")
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 MINUTES_DEFAULT, MINUTES_MAX = 30, 240
+# How long it stays after its last word with nothing further told (0: until it is stopped), and what `more` gives.
+LINGER_DEFAULT, MORE_DEFAULT = 10, 15
 LIMITS = ("1", "3", "5", "10", "unlimited")
 CAPS = ("NET_ADMIN", "NET_RAW", "CHOWN", "SETUID", "SETGID", "SETPCAP")
 DOOR_CAPS = tuple(c for c in CAPS if c != "CHOWN")  # it has no home to give away
@@ -937,6 +939,11 @@ def reach_of(r):
     return {"claude": "none", "sites": "sites"}.get(r.get("network"), "internet")
 
 
+def latest_end(r):
+    """The latest its time may ever end, however often it is given more (ms)."""
+    return max(r["endBy"], r["startedTime"] + MINUTES_MAX * 60000)
+
+
 def reach_words(r):
     return {"none": "no internet", "sites": "only %s" % ", ".join(r.get("sites") or [])}.get(reach_of(r), "internet only")
 
@@ -997,6 +1004,10 @@ def settle(ref):
         return r
 
 
+# The exit codes of inside.py, which has then taken the patch itself: time up, stopped, Claude Code gone, finished.
+WAS_ENDED = (40, 41, 42, 43)
+
+
 def finish(r, c):
     """Once the container stopped: keep its work, remove it, check the folder, and record the end."""
     ref, folder = r["ref"], r["folder"]
@@ -1020,10 +1031,10 @@ def finish(r, c):
     out = os.path.join(d, "out")
     events = read_plain(os.path.join(out, "events.jsonl"), 110 * 1024 * 1024)
     store(os.path.join(d, "events.jsonl"), events or b"")
-    end = load(os.path.join(out, "end.json"), {}) if code in (40, 41, 42) else {}
+    end = load(os.path.join(out, "end.json"), {}) if code in WAS_ENDED else {}
 
     # Its work: the patch the container took as it ended, or one taken now by a container with no network.
-    source = out if code in (40, 41, 42) and load(os.path.join(out, "kept.json")) else None
+    source = out if code in WAS_ENDED and load(os.path.join(out, "kept.json")) else None
     if source is None:
         source = os.path.join(d, "out-after")
         shutil.rmtree(source, ignore_errors=True)
@@ -1048,6 +1059,8 @@ def finish(r, c):
     now = time.time()
     if r.get("stop"):
         cause, why = "closed", "it was stopped"
+    elif code == 43:
+        cause, why = "finished", "it finished: nothing more was told it for %d minute%s" % (r["linger"], "" if r["linger"] == 1 else "s")
     elif code == 40 or (stopped_at or now) >= r["endBy"] / 1000 - 5:
         cause, why = "time_limit", "stopped at its time limit"
     elif code == 42:
@@ -1165,11 +1178,17 @@ def hardened(name, r, facts, caps, limits):
           "--cpu-shares", "64", "--blkio-weight", "10",
           "--ulimit", "core=0", "--ulimit", "nofile=1024:1024", "--log-driver", "none",
           "--sysctl", "net.ipv4.ip_unprivileged_port_start=1024", "--sysctl", "net.ipv6.conf.all.disable_ipv6=1",
-          "--health-cmd", '[ "$(date +%%s)" -lt %d ] || kill -KILL "$(cat /run/iso/pid)"' % (end + HARD_GRACE + CHECK_GRACE),
+          "--health-cmd", 'u="$(/iso-image/until.sh)"; [ "$(date +%%s)" -lt $((${u:-%d} + %d)) ] || kill -KILL "$(cat /run/iso/pid)"' % (
+              end + HARD_GRACE, CHECK_GRACE),
           "--health-interval", "30s", "--health-timeout", "10s", "--health-retries", "1",
           "--label", "agent-airlock=1", "--label", "agent-airlock.ref=%s" % r["ref"],
           "--entrypoint", "/iso-image/entry.sh"]
     return a
+
+
+def hard_env(r):
+    """When root in the container ends it, and how late that may ever become (`more`)."""
+    return {"ISO_HARD": r["endBy"] // 1000 + HARD_GRACE, "ISO_GRACE": HARD_GRACE, "ISO_MOST": latest_end(r) // 1000 + HARD_GRACE}
 
 
 def env_flags(env):
@@ -1181,7 +1200,6 @@ def env_flags(env):
 
 def door_args(r, facts, hosts, publics, claudes, gateway):
     """`docker create` for the session's door. [claudes]: all it may reach, with no internet."""
-    end = r["endBy"] // 1000
     d = run_dir(r["ref"])
     a = ["create", "--rm", "--network", "bridge"]
     a += hardened(door_name(r["ref"]), r, facts, DOOR_CAPS, [
@@ -1190,7 +1208,7 @@ def door_args(r, facts, hosts, publics, claudes, gateway):
     a += ["--sysctl", "net.ipv4.ip_forward=0"]
     # With no internet: the one name it needs, and (in its resolv.conf) a resolver that isn't there.
     a += [x for c in claudes for x in ("--add-host", "%s:%s" % (CLAUDE_HOST, c))]
-    env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_HARD": end + HARD_GRACE, "ISO_NET": reach_of(r),
+    env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), **hard_env(r), "ISO_NET": reach_of(r),
            "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics), "ISO_DOOR_PORT": DOOR_PORT,
            "ISO_NET_GATEWAY": gateway}
     if claudes:
@@ -1217,7 +1235,7 @@ def run_args(r, facts, hosts, publics, door):
         "--dns", "127.0.0.1", "--dns-search", "."])
     env = {"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), "ISO_CWD": r["folder"],
            "ISO_FOLDERS": json.dumps([r["folder"]] + r["reads"]), "ISO_BASE": r["base"], "ISO_END": end,
-           "ISO_WARN": int(end - warn_lead(r["minutes"])), "ISO_HARD": end + HARD_GRACE, "ISO_NET": reach_of(r),
+           "ISO_WARN": int(end - warn_lead(r["minutes"])), **hard_env(r), "ISO_LINGER": r["linger"], "ISO_NET": reach_of(r),
            "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics), "ISO_DOOR": door}
     if r.get("sites"):
         env["ISO_SITES"] = ", ".join("%s (%s)" % (w, ", ".join(READY_SITES[w])) if w in READY_SITES else w for w in r["sites"])
@@ -1342,18 +1360,18 @@ def wait_file(path, name, seconds):
     return None
 
 
-def start(folder, reads, minutes, task, most=None, copies_dir=None, shut=False, clean_start=False, sites=None):
-    """Starts one. [shut]: no internet. [sites]: only these websites. [clean_start]: none of the folder's own instructions. With [copies_dir] it works in a copy made there, which goes again if the start fails."""
+def start(folder, reads, minutes, task, most=None, copies_dir=None, shut=False, clean_start=False, sites=None, linger=LINGER_DEFAULT):
+    """Starts one. [linger]: the minutes it stays after its last word. [shut]: no internet. [sites]: only these websites. [clean_start]: none of the folder's own instructions. With [copies_dir] it works in a copy made there, which goes again if the start fails."""
     made = []
     try:
-        return start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites)
+        return start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites, linger)
     except BaseException:
         for c in made:
             discard_copy(c)
         raise
 
 
-def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites):
+def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites, linger):
     why = obstacles()
     if why:
         raise Refused(" ".join(why))
@@ -1387,7 +1405,7 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
                   if os.path.exists(p) and not os.path.islink(p)]
         now = int(time.time() * 1000)
         r = {"ref": ref, "folder": folder, "reads": reads, "minutes": minutes, "startedTime": now,
-             "endBy": now + minutes * 60000, "base": base, "guards": guards, "image": image_record()["id"], "starting": True}
+             "endBy": now + minutes * 60000, "base": base, "guards": guards, "image": image_record()["id"], "linger": linger, "starting": True}
         if shut:
             r["network"] = "claude"
         elif sites:
@@ -1446,7 +1464,7 @@ def clock(ms, seconds=False):
 
 def wire(r):
     w = {"ref": r["ref"], "folder": r["folder"], "reads": r["reads"], "network": r.get("network", "internet"),
-         "startedTime": r["startedTime"], "endBy": r["endBy"]}
+         "startedTime": r["startedTime"], "endBy": r["endBy"], "linger": r.get("linger", 0)}
     if r.get("sites"):
         w["sites"] = r["sites"]
     if r.get("clean"):
@@ -1501,13 +1519,17 @@ def stdin_text():
 
 def cmd_run(words):
     flags, rest = parse(words, {"--folder": True, "--read": True, "--minutes": True, "--max": True, "--json": False,
-                                "--copy": False, "--copies-dir": True, "--no-internet": False, "--sites": True, "--clean": False})
+                                "--copy": False, "--copies-dir": True, "--no-internet": False, "--sites": True, "--clean": False,
+                                "--linger": True})
     folders = [v for k, v in flags if k == "--folder"]
     if len(folders) != 1:
         raise Usage("run needs one --folder")
     minutes = [v for k, v in flags if k == "--minutes"]
     if len(minutes) > 1 or any(not re.match(r"^\d{1,3}$", v) or not 1 <= int(v) <= MINUTES_MAX for v in minutes):
         raise Usage("--minutes is a whole number from 1 to %d" % MINUTES_MAX)
+    linger = [v for k, v in flags if k == "--linger"]
+    if len(linger) > 1 or any(not re.match(r"^\d{1,3}$", v) or int(v) > MINUTES_MAX for v in linger):
+        raise Usage("--linger is a whole number of minutes from 0 (it stays until it is stopped) to %d" % MINUTES_MAX)
     if len(rest) > 1:
         raise Usage("too many words: put the task in quotes")
     copying = any(k == "--copy" for k, _ in flags)
@@ -1522,7 +1544,7 @@ def cmd_run(words):
     r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"],
               int(minutes[0]) if minutes else MINUTES_DEFAULT, task, take_max(flags),
               (dirs[0] if dirs else os.path.join(HOME, "airlock")) if copying else None,
-              shut, any(k == "--clean" for k, _ in flags), sites)
+              shut, any(k == "--clean" for k, _ in flags), sites, int(linger[0]) if linger else LINGER_DEFAULT)
     if any(k == "--json" for k, _ in flags):
         out(json.dumps(wire(r)))
     else:
@@ -1575,10 +1597,10 @@ class Watcher:
         else:
             out("%s %-8s %s" % (clock(ms, True), step, cut(text.replace("\n", " "), 300)))
 
-    def step(self, step, ms, content, tool=None, helper=None):
+    def step(self, step, ms, content, tool=None, helper=None, **more):
         self.flush_report()
         content = cut(clean(content, self.token), 4000)
-        more = {"key": "events:%d" % self.n, "content": content}
+        more.update(key="events:%d" % self.n, content=content)
         if tool:
             more["tool"] = clean(tool, self.token)
         if helper:
@@ -1613,6 +1635,9 @@ class Watcher:
         if iso == "asked":
             self.asked, self.turn_done = self.asked + 1, False
             self.step("asked", ms, o.get("content", ""))
+        elif iso == "more":
+            self.turn_done = self.turn_done and not o.get("told")
+            self.step("time", ms, o.get("content", ""), endBy=o.get("endBy"))
         elif iso in ("warned", "problem"):
             self.turn_done = self.turn_done and iso != "warned"
             self.step("problem", ms, o.get("content", ""))
@@ -1712,7 +1737,9 @@ def cmd_watch(words):
         except OSError:
             sent = 0
         if w.turn_done and w.asked >= sent and not w.said_waiting:
-            w.say("waiting", int(time.time() * 1000), "its turn is done: tell it something, or stop it", **{"for": "message"})
+            linger = r.get("linger", 0)
+            w.say("waiting", int(time.time() * 1000), "its turn is done: tell it something, or stop it%s" % (
+                " (left alone, it ends by itself after %d min)" % linger if linger else ""), linger=linger, **{"for": "message"})
             w.said_waiting = True
             w.flush_report()
         if r.get("network") != "claude" and time.time() - looked_public >= ADDRESS_EVERY:
@@ -1741,7 +1768,7 @@ def cmd_watch(words):
                 w.say("copy", ended["time"], line)
     if ended["cause"] == "time_limit":
         return EXIT_TIME
-    if ended["cause"] != "closed":
+    if ended["cause"] not in ("closed", "finished"):
         return EXIT_OTHER
     return EXIT_FOUND if found else EXIT_CLOSED
 
@@ -1785,6 +1812,41 @@ def cmd_tell(words):
     return 0
 
 
+def cmd_more(words):
+    flags, rest = parse(words, {"--json": False})
+    if len(rest) not in (1, 2) or (len(rest) == 2 and (not re.match(r"^\d{1,3}$", rest[1]) or not 1 <= int(rest[1]) <= MINUTES_MAX)):
+        raise Usage("more needs an id, and takes a whole number of minutes from 1 to %d (%d unless said)" % (MINUTES_MAX, MORE_DEFAULT))
+    ref, asked = rest[0], int(rest[1]) if len(rest) == 2 else MORE_DEFAULT
+    known_run(ref)
+    r = settle(ref)
+    if not r:
+        raise Refused("It never started.")
+    if r.get("starting"):
+        raise Refused("It is still starting. Try again in a moment.")
+    with locked(run_dir(ref, "lock")):
+        r = load_run(ref)
+        now = time.time() * 1000
+        if r.get("ended") or r["endBy"] <= now:
+            raise Refused("It has ended: %s." % (r["ended"]["why"] if r.get("ended") else "its time is up"))
+        if "linger" not in r:
+            raise Refused("It was started before Agent Airlock could give more time.")
+        end = min(r["endBy"] + asked * 60000, latest_end(r))
+        given = (end - r["endBy"]) // 60000
+        if given < 1:
+            raise Refused("It has had the most there is: %d minutes in all." % MINUTES_MAX)
+        r.update(endBy=end, minutes=r["minutes"] + given)
+        save_run(r)
+        # Where root in each container looks for its hard stop. The door's first: it must not go before the session.
+        for box in ("door-in", "in"):
+            store(run_dir(ref, box, "end"), b"%d\n" % (end // 1000), 0o644)
+    if flags:
+        out(json.dumps(wire(r)))
+    else:
+        out("%d more minute%s%s: it stops at %s at the latest, %d minutes in all." % (
+            given, "" if given == 1 else "s", " (the most there is)" if given < asked else "", clock(end), r["minutes"]))
+    return 0
+
+
 def cmd_stop(words):
     ref = only(words, 1)[0]
     known_run(ref)
@@ -1803,8 +1865,11 @@ def cmd_stop(words):
         out("It had already ended: %s." % r["ended"]["why"])
         say_copy(r)
         return 0
-    r["stop"] = True
-    save_run(r)
+    with locked(run_dir(ref, "lock")):  # `more` may just have written it
+        r = load_run(ref)
+        if not r.get("ended"):
+            r["stop"] = True
+            save_run(r)
     name = container_name(ref)
     store(run_dir(ref, "in", "stop"), b"stop\n")
     code, _, _ = docker("wait", name, timeout=90)
@@ -1948,6 +2013,7 @@ one only when the owner asked for it or agreed to it in this conversation.
    It can't change .git/config, .git/info or the hooks, so set those first.
 
 2. Choose the minutes: 1 to 240, 30 unless you say. It is stopped then, finished or not. Take twice your guess.
+   If they turn out too few, give it more before they are up (step 6).
 
 3. Write the task. It is the whole agreement: the agent can't see this conversation. Say
    - what to do, and what done looks like;
@@ -1982,20 +2048,22 @@ TASK
    It runs as long as the agent does: start it in the background and read what it has printed, line by line. A filter
    can hold lines back until the end: no head or tail, and grep only with --line-buffered.
      waiting  its turn is done: tell it something, or stop it
-                  it stays open until you stop it or its time is up, so do one of the two. A "report" follows: all of
-                  its last words, each line behind a bar ( | ).
-   "problem" includes the warning that its time is nearly up. "ended" says what it left uncommitted: kept as a patch
+                  left alone, it ends by itself 10 minutes after its last word (the owner can set that; `waiting` says
+                  the number), or when its time is up. Stop it once you need nothing more. A "report" follows: all of its last
+                  words, each line behind a bar ( | ).
+   "problem" includes the warning that its time is nearly up; "time" says it was given more. "ended" says what it left uncommitted: kept as a patch
    (git apply it on the copy's last commit). The copy stays. "reached", just before it, sums up which websites it reached and which
    were refused: names, how often and how much, as the door counted them. Look for one that the task doesn't explain.
    When watch ends, its exit code says how:
-     0   it ended, and the check of its folder found nothing
+     0   it ended (stopped, or finished by itself), and the check of its folder found nothing
      10  the check found something: read the "checks" lines, and tell the owner
      11  its time was up: the work may be half done
      12  it ended without being stopped: the "ended" line says why
      1   watch lost it: run it again, it starts from the beginning
 
-6. Tell it something.
+6. Tell it something, or give it more time (15 minutes unless you say, 240 in all at most).
      %(self)s tell <id> "Also cover the empty file."
+     %(self)s more <id> 20
 
 7. Stop it when it's done. Its container is removed; the copy stays.
      %(self)s stop <id>
@@ -2043,7 +2111,7 @@ def cmd_guide(words):
     return 0
 
 
-COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "stop": cmd_stop, "status": cmd_status,
+COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "more": cmd_more, "stop": cmd_stop, "status": cmd_status,
             "guide": cmd_guide, "setup": cmd_setup, "limit": cmd_limit,
             "copies": cmd_copies}
 
@@ -2051,15 +2119,17 @@ USAGE = """usage: agent-airlock <command>
   setup [--update]   store the token `claude setup-token` prints (read from stdin) and build the image
   status             what is missing, what runs, what ended with work uncommitted
   guide              how to make the git copy, write the task, follow it and take the work back
-  run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N]
+  run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N]
       [--no-internet | --sites <list>] [--clean] [--json] [--] "<task>"
                      --no-internet: it reaches nothing but Claude; --sites: only these websites (github.com,*.npmjs.org, or
                      the ready lists packages and github), of those `sites` holds; --clean: none of the project's own instructions;
+                     --linger: the minutes it stays after its last word with nothing further told (10; 0: until stopped);
                      the task from stdin if not given; --copy works on a clone it makes, not on <dir>
   copies             the copies --copy made, and what wasn't fetched from each
   copies remove <id> [--force]   refuses to lose commits or changes without --force
   watch <id> [--json]    one line per step until it ends: exit 0, 10 check found something, 11 time, 12 other, 1 lost
   tell <id> "<message>"  (from stdin if not given)
+  more <id> [minutes]    more time (15 unless said), up to 240 minutes in all
   stop <id>
   limit [1|3|5|10|unlimited]   how many may run at once
   sites [show] | sites add <name>... | sites remove <name>...   the websites --sites may name

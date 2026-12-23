@@ -64,7 +64,7 @@ run)
   while [ $# -gt 0 ]; do
     case "$1" in
     --folder) folder=$2; shift 2 ;;
-    --read | --minutes | --max | --copies-dir) shift 2 ;;
+    --read | --minutes | --linger | --max | --copies-dir) shift 2 ;;
     --copy) copy=1; shift ;;
     --json) json=1; shift ;;
     --no-internet) net=claude; shift ;;
@@ -142,12 +142,17 @@ tell)
   if [ "$id" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd run started." >&2; exit 1; fi
   echo "Sent."
   ;;
+more)
+  if [ "${1:-}" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd run started." >&2; exit 1; fi
+  m=${2:-15}; [ "$m" = --json ] && m=15
+  echo "{\"ref\":\"$ID\",\"endBy\":$((T + 1800000 + m * 60000))}"
+  ;;
 stop)
   if [ "${1:-}" != "$ID" ]; then echo "fake-cmd: That isn’t a session fake-cmd run started." >&2; exit 1; fi
   echo "Stopped. Its container is gone."
   ;;
 *)
-  echo "usage: fake-cmd <status | limit | copies | guide | run | watch | tell | stop>" >&2
+  echo "usage: fake-cmd <status | limit | copies | guide | run | watch | tell | more | stop>" >&2
   exit 2
   ;;
 esac

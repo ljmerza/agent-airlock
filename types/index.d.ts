@@ -4,7 +4,7 @@
 export type IsoLine = {
   /** Its number among the lines taken for this session, from 1. */
   n: number
-  /** started, asked, says, tool, failed, problem, waiting, report, reached, ended, checks (or another word a newer command uses). */
+  /** started, asked, says, tool, failed, problem, time, waiting, report, reached, ended, checks (or another word a newer command uses). */
   kind: string
   /** The time `watch` gave it: HH:MM:SS. */
   clock: string

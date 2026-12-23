@@ -12,7 +12,7 @@ export const FOLDER = '/tmp/isolated/demo-1'
 export const T = 1766000000000
 
 export type FakeState = 'on' | 'off' | 'busy' | 'command-off' | 'down'
-export type Step = { step: string; time: number; content: string; tool?: string; lines?: string[]; key?: string; helper?: string }
+export type Step = { step: string; time: number; content: string; tool?: string; lines?: string[]; key?: string; helper?: string; endBy?: number }
 export type Waiting = { for: 'message' | 'answer'; menu?: { ref: string; question: string; choices: { caption: string; detail?: string; isTicked?: boolean }[] } }
 /** What the command knows of a session at one `watch`: its steps so far, what it waits for, and its end. */
 export type Script = {
@@ -177,6 +177,10 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
       }
       case 'tell':
         return rest[0] === ID ? { value: ok('Sent.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }
+      case 'more':
+        return rest[0] === ID
+          ? { value: ok(`${JSON.stringify({ ref: ID, endBy: T + 1800000 + Number(rest[1] === '--json' ? 15 : rest[1]) * 60_000 })}\n`) }
+          : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }
       case 'stop':
         return rest[0] === ID ? { value: ok('Stopped. Its container is gone.\n') } : { value: fail(1, 'fake-cmd: That isn’t a session fake-cmd run started.\n') }
       default:

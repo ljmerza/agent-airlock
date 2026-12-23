@@ -84,7 +84,7 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     See: two containers and one network; the session's container is on that network alone.
     `T="python3 test/real/try.py"; $T run --folder <copy> "RUN env | grep -iE 'token|anthropic|proxy'"`
     See: the door as base address and proxy, and no token: Claude Code keeps it out of its commands' environment. It can be read all the same:
-    `RUN cat /proc/[0-9]*/environ | tr '\\0' '\\n' | grep -c OAUTH_TOKEN=sk-ant` gives 1. `asked.jsonl` has each request with the
+    `RUN cat /proc/[0-9]*/environ | tr '\0' '\n' | grep -c OAUTH_TOKEN=sk-ant` gives 1. `asked.jsonl` has each request with the
     headers Claude Code sent, `authorization` and `anthropic-beta` whole. `grep -rl sk-ant <run>/door-in <run>/door-out/reached`: nothing.
     `$T tell <id> SUBAGENT`, `BIG`, `/compact`: the sub-agent answers, both compactions go through.
     From this machine, `curl -m 3 http://<either address of the door>:8080/airlock`: no answer; nor from another container.
@@ -102,3 +102,10 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
 
 17. **What it reached** (**run on Linux on 2026-12-23 with `test/real/try.py`**). After step 16, `$T stop <id>`, then `$T watch <id>` and `--json`.
     See: `reached: registry.npmjs.org ... sent; refused: example.com ...`, before `ended`; with `--json` a line of `hosts` with bytes both ways.
+
+18. **Its own end, and more time** (**run on Linux on 2026-12-23 with `test/real/try.py`**; the seconds are what was seen).
+    `$T run --folder <copy> --linger 1 "RUN echo x > .../iso-in/end; echo y > left.txt"`, and watch nothing: it ends by itself a minute after its last word
+    (exit code 43 in `docker ps -a`), `watch` says "it finished", keeps `left.txt` as a patch and exits 0 or 10. The write is refused: read-only file system.
+    Three with `--minutes 1`, each with `inside.py` frozen as in step 8. One left alone: gone at 174 s (1 minute and the 2 of the hard stop).
+    One given `more <id> 2` at once: gone at 302 s. One given the same, with root's timer frozen too: Docker's health check ended it at 333 s.
+    Each door was gone about 20 seconds after its session.

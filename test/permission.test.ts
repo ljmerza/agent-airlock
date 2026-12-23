@@ -9,6 +9,7 @@ import { FAKE, ID, installFake } from './fake'
 const ACTING = [
   ['airlock_start', { folder: '/tmp/copy', task: 'x' }],
   ['airlock_tell', { id: ID, message: 'hi' }],
+  ['airlock_more', { id: ID, minutes: 60 }],
   ['airlock_stop', { id: ID }],
 ] as const
 /** The question about a real call, from a loop a person answers. */
@@ -117,6 +118,7 @@ test('Bash running the command’s run, tell or stop (any path to it) is an ask'
     `cd /tmp && ./bin/fake-cmd    stop ${ID}`,
     `echo x | fake-cmd tell ${ID}`,
     `fake-cmd \\\n  stop ${ID}`,
+    `fake-cmd more ${ID} 60`,
     `fake-cmd \\\n run --folder /tmp/copy`,
   ]) {
     const verdict = await $.tool.check({ tool: 'Bash', input: { command }, ...CALL })
