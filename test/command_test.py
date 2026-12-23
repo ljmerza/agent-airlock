@@ -753,7 +753,7 @@ class Recorded(Case):
         self.exit(41)
         rows = self.lines(self.watch("--json", code=12))
         self.assertEqual([r["step"] for r in rows],
-                         ["started", "asked", "tool", "failed", "says", "report", "ended", "checks"])
+                         ["started", "asked", "tool", "failed", "says", "report", "reached", "ended", "checks"])
         self.assertEqual([r.get("key") for r in rows[1:6]],
                          ["events:0", "events:1", "events:2", "events:3", "events:3:report"])
         self.assertEqual(rows[0]["ref"], self.ref)
@@ -767,6 +767,30 @@ class Recorded(Case):
         plain = self.watch(code=12).stdout
         self.assertIn("         | The tests pass.", plain)
 
+    def test_what_it_reached(self):
+        row = lambda host, **more: json.dumps(dict({"host": host, "passed": 0, "refused": 0, "failed": 0, "sent": 0, "received": 0}, **more)) + "\n"
+        text = row("(claude)", passed=30, refused=2, sent=9) + row("github.com", passed=14, sent=2 << 20, received=5) + row("pypi.org", passed=1, sent=700)
+        text += row("example.com", refused=3) + row("gone.test", failed=1) + row("bad\x1b[31m.test", refused=1) + "{broken\n"
+        self.env["FAKE_REACHED"] = text
+        self.session(self.events())
+        self.exit(41)
+        rows = [r for r in self.lines(self.watch("--json", code=12)) if r["step"] == "reached"]
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0]["content"].startswith("reached: github.com 14 times (2 MB sent), pypi.org once (700 bytes sent); refused: example.com 3 times, bad"))
+        self.assertTrue(rows[0]["content"].endswith("; no answer from: gone.test once; requests to Claude's service refused: 2"))
+        self.assertNotIn("\x1b", rows[0]["content"])
+        self.assertEqual([h["host"] for h in rows[0]["hosts"]][:2], ["(claude)", "github.com"])
+        self.assertEqual(rows[0]["hosts"][1]["received"], 5)
+        self.assertIn("reached  reached: github.com 14 times", self.watch(code=12).stdout)
+
+    def test_many_hosts_are_summed_up(self):
+        self.env["FAKE_REACHED"] = "".join(json.dumps({"host": "h%02d.test" % i, "passed": 1, "refused": 0, "failed": 0, "sent": 1, "received": 1}) + "\n" for i in range(12))
+        self.session(self.events())
+        self.exit(41)
+        [row] = [r for r in self.lines(self.watch("--json", code=12)) if r["step"] == "reached"]
+        self.assertIn("h04.test once (1 bytes sent), and 7 more", row["content"])
+        self.assertEqual(len(row["hosts"]), 12)
+
     def test_still_going_waits_then_ends(self):
         self.session(self.events())
         p = self.follow()
@@ -775,7 +799,7 @@ class Recorded(Case):
         self.assertEqual(got[-2]["for"], "message")
         self.cmd("stop", self.ref)
         rest, _ = p.communicate(timeout=30)
-        self.assertEqual([json.loads(x)["step"] for x in rest.splitlines()], ["ended", "checks"])
+        self.assertEqual([json.loads(x)["step"] for x in rest.splitlines()], ["reached", "ended", "checks"])
         self.assertEqual(p.returncode, 0)
 
     def test_cut_in_half(self):
@@ -903,6 +927,7 @@ class Whole(Case):
         self.said(ref, "my token is")
         r = self.cmd("stop", ref)
         self.assertIn("Stopped. Its container is gone.", r.stdout)
+        self.assertIn("The door's list: reached: nothing but Claude.", r.stdout)
         watch = self.cmd("watch", ref)
         self.assertIn("my token is [token]", watch.stdout)
         for words in ("asked    Fix it.", "tool     Bash: npm test", "failed   1 failing", "it was stopped", "nothing found"):

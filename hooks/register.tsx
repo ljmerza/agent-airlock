@@ -106,7 +106,7 @@ const TOOL_SPECS = {
   watch: {
     description:
       'Get what the isolated session did since you last asked: one line per step (started, asked, says, tool, failed, problem, ' +
-      'waiting, report, ended, checks), and how it ended once it has. Waits a few seconds at most. ' +
+      'waiting, report, reached, ended, checks), and how it ended once it has. Waits a few seconds at most. ' +
       OWN_WORDS +
       ' A `waiting` line means it waits for you: answer with airlock_tell, or stop it with airlock_stop.',
     inputSchema: {
@@ -431,6 +431,7 @@ async function absorb($: EngineInterface, id: string, raws: string[], pass: Pass
         }
         case 'other':
         case 'note':
+        case 'reached': // once: a replay gives the same words
           if (!isNewOther(t)) continue
           break
         case 'waiting':
@@ -1083,6 +1084,7 @@ const KIND_COLOR: Record<string, 'success' | 'error' | 'warning' | 'permission' 
   problem: 'warning',
   waiting: 'permission',
   report: undefined,
+  reached: 'subtle',
   ended: 'suggestion',
   checks: 'warning',
 }

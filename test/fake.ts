@@ -28,6 +28,8 @@ export type Script = {
   hold?: Promise<void>
   /** Lines that are no JSON, printed right after `started` (a newer command's or a shell's words). */
   noise?: string[]
+  /** The summary of the websites it asked for, printed just before its end. */
+  reached?: string
   /** The session worked on a copy: its end says so. */
   copyOf?: string
 }
@@ -118,6 +120,7 @@ export function watchOutput(s: Script, now: number): string[] {
     const code = s.exit
     const cause = code === 11 ? 'time_limit' : code === 12 ? 'container_ended' : 'closed'
     const why = code === 11 ? 'stopped at its time limit' : code === 12 ? 'its container ended' : 'it was closed'
+    if (s.reached) out.push(JSON.stringify({ step: 'reached', time: T + 6000, content: s.reached, hosts: [] }))
     out.push(JSON.stringify({ step: 'ended', time: T + 6000, cause, why, ...(s.copyOf ? { copy: copyOf(s.copyOf) } : {}) }))
     out.push(JSON.stringify({ step: 'checks', time: T + 6000, found: code === 10 ? ['look at .github/workflows/ci.yml (changed)'] : [], checks: [{}] }))
   }

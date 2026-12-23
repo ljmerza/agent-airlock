@@ -126,6 +126,7 @@ watch)
   cause=closed why="it was closed"
   [ "$code" = 11 ] && cause=time_limit why="stopped at its time limit"
   [ "$code" = 12 ] && cause=container_ended why="its container ended"
+  echo "{\"step\":\"reached\",\"time\":$((T + 6000)),\"content\":\"reached: github.com 14 times (2 MB sent); refused: example.com 3 times\",\"hosts\":[]}"
   echo "{\"step\":\"ended\",\"time\":$((T + 6000)),\"cause\":\"$cause\",\"why\":\"$why\"}"
   if [ "$code" = 10 ]; then
     echo "{\"step\":\"checks\",\"time\":$((T + 6000)),\"found\":[\"look at .github/workflows/ci.yml (changed)\"],\"checks\":[{}]}"

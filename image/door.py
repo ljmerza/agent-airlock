@@ -8,7 +8,8 @@ which the session never gets, and answers two things on one port, to the session
 
 It runs with no capabilities and no packages. The firewall around it (firewall.sh) refuses the home network, this
 machine and link-local addresses whatever this program does. What it is told is in /iso-in, which the session never sees:
-door.json (its reach), key (the session's made-up sign-in), token (the owner's), go.
+door.json (its reach), key (the session's made-up sign-in), token (the owner's), go. What it writes in /iso-out, which the
+session never sees either: ready, open, and reached (one line for each host asked for: how often, how much, passed or refused).
 """
 import hmac
 import http.client
@@ -268,14 +269,44 @@ def keep_alive(s):
             s.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
 
 
-def pour(a, b):
-    """Everything [a] sends goes to [b], until it stops; then [b] is told so."""
+class Ledger:
+    """What was asked for, by host: names and numbers only, never what was said."""
+    HOSTS_MAX = 500
+
+    def __init__(self):
+        self.lock = threading.RLock()  # a stop may come in the middle of writing it
+        self.hosts, self.is_new = {}, False
+
+    def add(self, host, **more):
+        """[more]: passed, refused, failed (each a number of times), sent, received (bytes, from the session's side)."""
+        with self.lock:
+            if host not in self.hosts and len(self.hosts) >= self.HOSTS_MAX:
+                host = "(others)"
+            row = self.hosts.setdefault(host, {"passed": 0, "refused": 0, "failed": 0, "sent": 0, "received": 0})
+            for k, n in more.items():
+                row[k] += n
+            self.is_new = True
+
+    def save(self):
+        with self.lock:
+            if self.is_new:
+                self.is_new = False
+                write("reached", "".join(json.dumps({"host": h, **row}) + "\n" for h, row in self.hosts.items()))
+
+
+# Claude's service in the ledger: not a host's name, so it is never taken for a place the session asked for.
+CLAUDE = "(claude)"
+
+
+def pour(a, b, count):
+    """Everything [a] sends goes to [b], until it stops; then [b] is told so. [count] hears of each piece's size."""
     try:
         while True:
             data = a.recv(65536)
             if not data:
                 break
             b.sendall(data)
+            count(len(data))
     except OSError:
         for s in (a, b):  # cut off: the other direction ends too
             try:
@@ -295,6 +326,7 @@ class Door:
     def __init__(self, reach, key, token, sites=()):
         self.reach, self.key, self.token = reach, key, token
         self.sites = set(sites)
+        self.ledger = Ledger()
         self.context = ssl.create_default_context()
         self.room = threading.Semaphore(CONNECTIONS_MAX)
         self.lock = threading.Lock()
@@ -309,6 +341,7 @@ class Door:
             status, reason, kind, len(data), "connection: close\r\n" if close else "")).encode() + data)
 
     def refuse_service(self, line, status, words):
+        self.ledger.add(CLAUDE, refused=1)
         kind = "authentication_error" if status == 401 else "permission_error" if status == 403 else "invalid_request_error"
         self.say(line, status, json.dumps({"type": "error", "error": {
             "type": kind, "message": "Agent Airlock's door: %s" % words}}), "application/json")
@@ -372,7 +405,16 @@ class Door:
         parts = host.split(".")
         return host in self.sites or any("*." + ".".join(parts[i:]) in self.sites for i in range(1, len(parts)))
 
-    def allow(self, host, port, is_plain=False):
+    def reach_out(self, host, port, is_plain=False):
+        """A connection to [host], where the session's reach holds it; noted either way."""
+        try:
+            self.allow(host, port, is_plain)
+            return open_public(host, port)
+        except No as e:
+            self.ledger.add(host, **{"refused" if e.status == 403 else "failed": 1})
+            raise
+
+    def allow(self, host, port, is_plain):
         """Refuses what the session's reach doesn't hold. Approved websites are for TLS alone, on port 443."""
         if self.reach == "internet":
             return
@@ -385,20 +427,24 @@ class Door:
 
     def connect(self, line, target):
         host, port = split_target(target, 443)
-        self.allow(host, port)
-        there = open_public(host, port)
+        there = self.reach_out(host, port)
+        sent = lambda n: self.ledger.add(host, sent=n)
+        received = lambda n: self.ledger.add(host, received=n)
         try:
             line.sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
             if self.reach == "sites":
                 self.check_opening(line, host)  # before a byte of it goes on
+            self.ledger.add(host, passed=1)
             if line.buf:
                 there.sendall(line.buf)
-            back = threading.Thread(target=pour, args=(there, line.sock), daemon=True)
+                sent(len(line.buf))
+            back = threading.Thread(target=pour, args=(there, line.sock, received), daemon=True)
             back.start()
-            pour(line.sock, there)
+            pour(line.sock, there, sent)
             back.join(600)  # the session said its last: the rest of the answer, and no waiting for ever
         except No:
-            pass  # the tunnel is open: nothing can be said in it any more, only closed
+            self.ledger.add(host, refused=1)
+            # The tunnel is open: nothing can be said in it any more, only closed.
         finally:
             there.close()
         return False
@@ -420,13 +466,15 @@ class Door:
         if "?" in place:
             raise No(400, "not an address it can read")
         host, port = split_target(place, 80)
-        self.allow(host, port, is_plain=True)
         n = body_length(headers)
-        there = open_public(host, port)
+        there = self.reach_out(host, port, is_plain=True)
+        self.ledger.add(host, passed=1)
         try:
             head = ["%s /%s HTTP/1.1" % (method, path), "Host: %s%s" % (host, "" if port == 80 else ":%d" % port)]
             head += ["%s: %s" % (k, v) for k, v in headers if k not in HOP and not k.startswith("proxy-")]
-            there.sendall(("\r\n".join(head + ["Connection: close", "", ""])).encode("latin-1"))
+            first = "\r\n".join(head + ["Connection: close", "", ""]).encode("latin-1")
+            there.sendall(first)
+            self.ledger.add(host, sent=len(first))
             if any(k == "expect" for k, _ in headers):
                 line.sock.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
             while n:
@@ -434,12 +482,14 @@ class Door:
                     raise OSError("the request stopped half way")
                 data = line.body(min(n, len(line.buf)))
                 there.sendall(data)
+                self.ledger.add(host, sent=len(data))
                 n -= len(data)
             while True:
                 data = there.recv(65536)
                 if not data:
                     break
                 line.sock.sendall(data)
+                self.ledger.add(host, received=len(data))
         finally:
             there.close()
         return False
@@ -492,7 +542,9 @@ class Door:
                 c.sock = self.context.wrap_socket(s, server_hostname=SERVICE)
                 c.request("POST", target, body, headers)
                 r = c.getresponse()
+                self.ledger.add(CLAUDE, passed=1, sent=len(body))
             except (No, OSError, http.client.HTTPException) as e:
+                self.ledger.add(CLAUDE, failed=1)
                 self.say(line, 502, json.dumps({"type": "error", "error": {
                     "type": "api_error", "message": "Agent Airlock's door couldn't reach Claude: %s" % type(e).__name__}}), "application/json")
                 return False
@@ -504,6 +556,7 @@ class Door:
                 if not data:
                     break
                 line.sock.sendall(b"%x\r\n%s\r\n" % (len(data), data))
+                self.ledger.add(CLAUDE, received=len(data))
             line.sock.sendall(b"0\r\n\r\n")  # not sent when the answer broke off, so the session sees that it did
             return True
         finally:
@@ -543,11 +596,18 @@ def main(address, port):
     door = Door(told["reach"], read("key"), read("token") if told["service"] else "",
                 told.get("sites", ()))
     server = socket.create_server((address, port), backlog=128)
-    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+
+    def stop(*_):
+        door.ledger.save()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     threading.Thread(target=door.run, args=(server,), daemon=True).start()
     write("open", "ok\n")
     while not door.is_left():
+        door.ledger.save()
         time.sleep(1)
+    stop()
 
 
 if __name__ == "__main__":

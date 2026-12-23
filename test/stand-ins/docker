@@ -122,6 +122,9 @@ elif what == "start":
         f.write(os.environ.get("FAKE_DOOR_READY", "ok") + "\n")
     with open(os.path.join(src["/iso-out"], "open"), "w") as f:
         f.write("ok\n")
+    if os.environ.get("FAKE_REACHED"):
+        with open(os.path.join(src["/iso-out"], "reached"), "w") as f:
+            f.write(os.environ["FAKE_REACHED"])
 elif what == "stop":
     load(args[-1])
     os.unlink(path(args[-1]))  # made with --rm

@@ -398,5 +398,48 @@ class Sites(DoorCase):
         self.assertEqual(self.ask()[0], 200)
 
 
+class Reached(DoorCase):
+    """What the door notes: one line for each host, names and numbers only."""
+    reach = "sites"
+
+    def rows(self):
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(door, "OUT", out):
+            self.door.ledger.is_new = True
+            self.door.ledger.save()
+            with open(os.path.join(out, "reached")) as f:
+                return {o.pop("host"): o for o in map(json.loads, f)}
+
+    def test_each_host_how_often_and_how_much(self):
+        self.door.sites = {"site.test"}
+        self.places["site.test", 443] = self.upstream.server_address[1]
+        for _ in range(2):
+            s, _ = self.tunnel("site.test:443")
+            with self.trust.wrap_socket(s, server_hostname="site.test") as t:
+                t.sendall(b"GET /secret-path HTTP/1.1\r\nhost: site.test\r\nconnection: close\r\n\r\n")
+                while t.recv(1000):
+                    pass
+        self.tunnel("evil.test:443")
+        self.raw(b"GET http://evil.test/secret-path HTTP/1.1\r\n\r\n")
+        s, _ = self.tunnel("site.test:443")
+        s.sendall(opening(for_name(b"evil.test")))
+        self.assertEqual(s.recv(10), b"")
+        self.ask()
+        self.ask(dict(ASK, tools=[{"type": "web_search_20250305"}]))
+        rows = self.rows()
+        self.assertEqual(set(rows), {"site.test", "evil.test", "(claude)"})
+        site = rows["site.test"]
+        self.assertEqual((site["passed"], site["refused"], rows["evil.test"]["refused"]), (2, 1, 2))
+        self.assertGreater(site["sent"], 500)
+        self.assertGreater(site["received"], 500)
+        self.assertEqual((rows["(claude)"]["passed"], rows["(claude)"]["refused"]), (1, 1))
+        self.assertNotIn("secret", json.dumps(rows))
+
+    def test_the_number_of_hosts_is_held(self):
+        for i in range(700):
+            self.door.ledger.add("h%d.test" % i, refused=1)
+        rows = self.rows()
+        self.assertEqual((len(rows), rows["(others)"]["refused"]), (501, 200))
+
+
 if __name__ == "__main__":
     unittest.main()

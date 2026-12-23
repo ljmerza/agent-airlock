@@ -1014,6 +1014,7 @@ def finish(r, c):
         if gone != 0 and not is_gone(err):
             raise Refused("Docker couldn't remove the ended container: %s" % last_line(err))
     close_door(ref)
+    r["reached"] = read_reached(os.path.join(d, "door-out", "reached"))
     for n in ("key", "go"):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(d, "in", n))
@@ -1059,6 +1060,49 @@ def finish(r, c):
                   "found": [clean(f, token()) for f in found], "kept": kept}
     r.pop("starting", None)
     save_run(r)
+
+
+def read_reached(path):
+    """What the door noted, one line for each host; None for a session that had no door."""
+    data = read_plain(path, 1024 * 1024)
+    if data is None:
+        return [] if os.path.isdir(os.path.dirname(path)) else None
+    rows = []
+    for line in data.splitlines()[:600]:
+        try:
+            o = json.loads(line)
+            rows.append({"host": clean(o["host"])[:260], **{k: int(o[k]) for k in ("passed", "refused", "failed", "sent", "received")}})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return rows
+
+
+def size_words(n):
+    for unit, size in (("GB", 1 << 30), ("MB", 1 << 20), ("KB", 1 << 10)):
+        if n >= size:
+            return "%s %s" % (("%.1f" % (n / size)).replace(".0", "") if n < 10 * size else "%d" % (n / size), unit)
+    return "%d bytes" % n
+
+
+def times(n):
+    return "once" if n == 1 else "%d times" % n
+
+
+def reached_words(rows, most=5):
+    """The hosts it asked for, in a line: what passed (and what it sent there), what was refused, what didn't answer."""
+    web = [r for r in rows if r["host"] != "(claude)"]
+    parts = []
+    for word, key in (("reached", "passed"), ("refused", "refused"), ("no answer from", "failed")):
+        hosts = sorted((r for r in web if r[key]), key=lambda r: (-r[key], r["host"]))
+        if hosts:
+            said = ["%s %s%s" % (r["host"], times(r[key]), " (%s sent)" % size_words(r["sent"]) if key == "passed" else "") for r in hosts[:most]]
+            if len(hosts) > most:
+                said.append("and %d more" % (len(hosts) - most))
+            parts.append("%s: %s" % (word, ", ".join(said)))
+    refused = sum(r["refused"] for r in rows if r["host"] == "(claude)")
+    if refused:
+        parts.append("requests to Claude's service refused: %d" % refused)
+    return "; ".join(parts) or "reached: nothing but Claude"
 
 
 def kept_words(k):
@@ -1686,6 +1730,9 @@ def cmd_watch(words):
         time.sleep(poll)
     w.flush_report()
     kept = ended.get("kept") or {}
+    if r.get("reached") is not None:
+        words = clean(reached_words(r["reached"]), w.token)
+        w.say("reached", ended["time"], words, content=words, hosts=r["reached"])
     w.say("ended", ended["time"], "%s; %s" % (ended["why"], kept_words(kept)), cause=ended["cause"],
           why="%s; %s" % (ended["why"], clean(kept_words(kept), w.token)), kept=[kept],
           **({"copy": copy_wire(r["copy"])} if r.get("copy") else {}))
@@ -1777,6 +1824,8 @@ def cmd_stop(words):
         raise Refused("Docker didn't end it: run `docker rm -f %s`." % name)
     out("Stopped. Its container is gone.")
     out("It left: %s." % clean(kept_words(r["ended"]["kept"]), token()))
+    if r.get("reached") is not None:
+        out("The door's list: %s." % reached_words(r["reached"]))
     for f in r["ended"]["found"]:
         out("checks: %s" % f)
     say_copy(r)
@@ -1945,7 +1994,8 @@ TASK
                   it stays open until you stop it or its time is up, so do one of the two. A "report" follows: all of
                   its last words, each line behind a bar ( | ).
    "problem" includes the warning that its time is nearly up. "ended" says what it left uncommitted: kept as a patch
-   (git apply it on the copy's last commit). The copy stays.
+   (git apply it on the copy's last commit). The copy stays. "reached", just before it, sums up which websites it reached and which
+   were refused: names, how often and how much, as the door counted them. Look for one that the task doesn't explain.
    When watch ends, its exit code says how:
      0   it ended, and the check of its folder found nothing
      10  the check found something: read the "checks" lines, and tell the owner

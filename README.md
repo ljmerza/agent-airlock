@@ -142,6 +142,10 @@ nothing else opens.
 a session too. And a site behind a shared front (some large content networks) can be asked, inside the encrypted connection, for another
 site of the same front; the door can't see that. Add names you'd trust with the files the session can read.
 
+**What it reached.** The door counts, for each host asked for, how often, how many bytes went each way, and whether it passed. `watch` and `stop`
+sum it up at the end ("reached: github.com 14 times (2 MB sent); refused: example.com 3 times"); `watch --json` has it whole. Names
+only: not which page, and nothing of what was said. It is kept with the session (`runs/<id>`).
+
 ## The door
 
 A second small container for each session, from the same image. It holds your sign-in; the session never gets it, nor any file or

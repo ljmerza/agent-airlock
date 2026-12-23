@@ -10,10 +10,10 @@ export type Taken = {
   /**
    * Which kind of line it is for following: `step` is one of the session's steps (asked, says, tool, failed, problem,
    * report), which the command lists append-only and replays in order; `other` is a kind this mod doesn't know (shown,
-   * never counted as a step); `started`, `waiting`, `ended` and `checks` are the command's own lines about the session;
+   * never counted as a step); `started`, `waiting`, `reached`, `ended` and `checks` are the command's own lines about the session;
    * `note` is a line that is no JSON.
    */
-  role?: 'started' | 'step' | 'other' | 'waiting' | 'ended' | 'checks' | 'note'
+  role?: 'started' | 'step' | 'other' | 'waiting' | 'reached' | 'ended' | 'checks' | 'note'
   /** The command's own key for a step (or a line of another kind), when the command prints one. */
   key?: string
   /** The time `watch` gave the line, in ms; 0 when it gave none. */
@@ -130,6 +130,9 @@ export function takeLine(raw: string): Taken {
         ...key,
       }
     }
+    case 'reached':
+      // The door's own count of the websites asked for: the command's words, with names the session chose.
+      return { line: { kind, clock, text: str(o.content) }, role: 'reached' }
     case 'ended': {
       const more = copyLines(o.copy)
       return { line: { kind, clock, text: str(o.why) || str(o.cause), ...(more.length > 0 ? { more } : {}) }, role: 'ended' }

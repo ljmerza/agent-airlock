@@ -97,3 +97,6 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     `openssl s_client -proxy ${HTTPS_PROXY#http://} -connect registry.npmjs.org:443 -servername example.com`: no certificate comes back; with
     `-servername registry.npmjs.org` it does. Then `$T tell <id> "FETCH https://pypi.org/project/six/"`: Claude's page reading works; for example.com it says
     "proxy refused the connection". `$IS run --folder <copy> --sites example.com x`: refused, with the words to add it.
+
+17. **What it reached** (**run on Linux on 2026-12-23 with `test/real/try.py`**). After step 16, `$T stop <id>`, then `$T watch <id>` and `--json`.
+    See: `reached: registry.npmjs.org ... sent; refused: example.com ...`, before `ended`; with `--json` a line of `hosts` with bytes both ways.

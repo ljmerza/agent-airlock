@@ -110,6 +110,16 @@ test('past 5000 steps a replay still shows nothing twice, and the kept state sta
   expect(JSON.stringify(kept()).length).toBeLessThan(100_000)
 })
 
+test('what it reached is shown once, just before its end, and is no step', OPTIONS, async ($, on) => {
+  engine(on)
+  const kept = stateLog(on)
+  installFake(on, { watches: [{ reached: 'reached: github.com 14 times (2 MB sent); refused: example.com 3 times', exit: 0 }] })
+  const clock = mock.clock(on)
+  const r = said(await moving(clock, run($, 'airlock_watch', { id: ID })))
+  expect(r).toMatch(/reached  reached: github\.com 14 times \(2 MB sent\); refused: example\.com 3 times\n.* ended /)
+  expect(kept()?.runs[0]?.steps).toBe(4)
+})
+
 test('an unknown id: the command\u2019s refusal, in words', OPTIONS, async ($, on) => {
   engine(on)
   installFake(on)
