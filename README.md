@@ -45,7 +45,7 @@ own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fa
 The guide tells the model to use the tools, never the command's `run`, `tell`, `more` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
 the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell`, `more` or `stop`,
-or by `setup`, a new `limit`, `sites add` or `remove`, `copies remove` or `clean`, or `preset save` or `remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+or by `setup`, a new `limit`, `sites add` or `remove`, `copies remove` or `clean`, `preset save` or `remove`, or `packages fill` or `empty`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
@@ -180,6 +180,22 @@ cargo, go and most others do use them; Java and Maven need their own settings, a
 
 The door goes when the session does; should nothing remove it, it ends by itself about half a minute after the session's container.
 
+## Packages once
+
+`agent-airlock packages fill <project>` fetches what the project's lock files name into a store in the state folder, so that sessions can install it
+without the internet: `package-lock.json` for npm; `uv.lock`, or `requirements.txt` with `name==version --hash=sha256:...`, for pip. It reads those at
+the top of the folder. `packages` says what is there, `packages empty` clears it. In a session, `npm ci` and `pip install` find it by themselves.
+
+- **Fetching** runs in a container of its own, with no sign-in, none of your folders, and a door that passes only npm's and PyPI's hosts. Nothing fetched
+  is run or unpacked, so no install scripts. Each file's sum is checked against the lock file, and again outside before it goes in.
+- **Sessions** get the store on a read-only mount, and none ever writes to it. An install in a session does run install scripts, there, as it always did.
+- **npm** looks in the store first and on its website for the rest. **pip can't be told that:** where PyPI is in a session's reach, pip takes a file from there even when
+  the store has it; where it isn't, pip uses the store alone.
+- **Left out**, and said: anything not from registry.npmjs.org or PyPI, npm packages with only an old sha1 sum, packages for other systems, and Python packages with no
+  ready-built wheel for the image's Python (building one would run it). uv isn't in the image.
+
+One store serves all projects: a session can see which public packages your other projects use.
+
 ## Its end, and more time
 
 A session ends when you or Claude stop it, when its time is up, or **by itself, 10 minutes after its last word** if it is told nothing
@@ -218,6 +234,7 @@ agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]...
 agent-airlock watch <id> [--json] | tell <id> "<message>" | more <id> [minutes] | stop <id>
 agent-airlock copies | copies remove <id> [--force] | copies clean [--yes]
 agent-airlock preset save <name> [the flags from --minutes to --clean] | preset [list] | preset show <name> | preset remove <name>
+agent-airlock packages | packages fill <project> | packages empty
 agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 

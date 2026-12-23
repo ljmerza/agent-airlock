@@ -3,7 +3,7 @@
 FAKE_AGENT=1 a `run -d` starts the real image/inside.py on this machine with the stand-in `claude`; without it the
 container only prints its ready mark, and a test writes what the session "said" itself.
 """
-import json, os, signal, subprocess, sys, time
+import json, os, shutil, signal, subprocess, sys, time
 
 D = os.environ["FAKE_DOCKER"]
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -142,6 +142,15 @@ elif what == "run":
     c = made(name, env)
     m = c["mounts"]
     src = {x["Destination"]: x["Source"] for x in m}
+    if args[-1] == "fetch":  # what "was fetched" is a folder the test made
+        with open(os.path.join(src["/iso-out"], "ready"), "w") as f:
+            f.write("ok\n")
+        shutil.copytree(src["/iso-in"], os.path.join(D, "fetch-in"), dirs_exist_ok=True)
+        if os.environ.get("FAKE_FETCHED"):
+            shutil.copytree(os.environ["FAKE_FETCHED"], src["/iso-out"], symlinks=True, dirs_exist_ok=True)
+        c["exit"] = int(os.environ.get("FAKE_FETCH_EXIT", "0"))
+        save(name, c)
+        sys.exit(0)
     ready = os.environ.get("FAKE_READY", "ok")
     with open(os.path.join(src["/iso-out"], "ready"), "w") as f:
         f.write(ready + "\n")
@@ -151,7 +160,7 @@ elif what == "run":
         home = os.path.join(D, "home-" + name)
         os.makedirs(home)
         inner = dict(os.environ, **{k: v for k, v in env.items() if k.startswith("ISO_")})
-        inner.update(ISO_IN=src["/iso-in"], ISO_OUT=src["/iso-out"], HOME=home, FAKE_DOCKER=D)
+        inner.update(ISO_STORE=src.get("/iso-packages", ""), ISO_IN=src["/iso-in"], ISO_OUT=src["/iso-out"], HOME=home, FAKE_DOCKER=D)
         if os.environ.get("FAKE_SECONDS"):  # a time limit that a test can wait for
             now = time.time()
             inner["ISO_END"] = str(now + float(os.environ["FAKE_SECONDS"]))

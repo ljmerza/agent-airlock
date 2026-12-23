@@ -118,3 +118,9 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
 20. **Presets.** `$IS preset save look --minutes 20 --sites github --clean`, `$IS run --preset look --folder <copy> "..."`: the start's line says "only github, clean
     start". With `--minutes 60` beside it: refused. In Claude Code ask for a session "with the preset look": the dialog shows `preset`. (**Not yet run**
     in Claude Code; the command's part is in `test/command_test.py`.)
+
+21. **Packages once** (**run on Linux on 2026-12-23 with `test/real/try.py`**: a project with esbuild and chalk in `package-lock.json`, jinja2 in `uv.lock` and
+    `requirements.txt`). `$T packages fill <project>`: "10 new in the store" (8 for npm, 2 for pip) in 4 s; no container or network stays.
+    `$T run --folder <project> --copy --no-internet "RUN npm ci; python3 -m venv .venv; .venv/bin/pip install --require-hashes -r requirements.txt; echo x > /iso-packages/pip/x"`
+    See: both install, "Read-only file system" for the last, and `reached: nothing but Claude`. With `--sites packages`: npm reaches nothing for them either, pip
+    fetches from PyPI. A venv in `/tmp` can't run its programs (Docker mounts it so): make it in the folder.

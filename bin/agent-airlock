@@ -4,6 +4,7 @@
 Needs Python 3 and Docker, nothing else. No process of its own stays running: each call does its work and exits, and a
 session that ended is finished off (patch, end check, container removed) by the next call that looks at it.
 """
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -26,7 +27,7 @@ import uuid
 SELF = os.path.realpath(__file__)
 ROOT = os.path.dirname(os.path.dirname(SELF))
 IMAGE_DIR = os.path.join(ROOT, "image")
-IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py", "until.sh")
+IMAGE_FILES = ("Dockerfile", "door.py", "entry.sh", "fetch.py", "firewall.sh", "inside.py", "until.sh")
 HOME = os.path.realpath(os.path.expanduser("~"))
 
 MINUTES_DEFAULT, MINUTES_MAX = 30, 240
@@ -396,7 +397,7 @@ def claude_addresses():
 
 SYSTEM = ("/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/opt", "/proc", "/root", "/run",
           "/sbin", "/snap", "/srv", "/sys", "/usr", "/var", "/System", "/Library", "/Applications", "/private/etc",
-          "/private/var", "/iso-home", "/iso-in", "/iso-out", "/iso-image")
+          "/private/var", "/iso-home", "/iso-in", "/iso-out", "/iso-image", "/iso-packages")
 SYSTEM_EXACT = ("/tmp", "/var/tmp", "/private/tmp", "/home", "/Users", "/media", "/mnt", "/Volumes")
 KEY_NAMES = {".ssh", ".gnupg", ".aws", ".kube", ".password-store", ".vault-token", ".claude.json", ".netrc"}
 
@@ -1215,7 +1216,7 @@ def places():
     return out
 
 
-def obstacles():
+def obstacles(needs_token=True):
     """Why a start can't go now, apart from the limit."""
     why = []
     if os.getuid() == 0:
@@ -1228,7 +1229,7 @@ def obstacles():
         why.append("The image %s. In a terminal: %s setup" % ("is out of date" if image else "isn't built", SELF))
     elif code == 0 and docker("image", "inspect", "-f", "{{.Id}}", image["id"], timeout=4)[0] != 0:
         why.append("The image is gone from Docker. In a terminal: %s setup" % SELF)
-    if not token():
+    if needs_token and not token():
         why.append("No sign-in token is stored. In a terminal: %s setup" % SELF)
     return why
 
@@ -1315,6 +1316,8 @@ def run_args(r, facts, hosts, publics, door):
         env["ISO_SITES"] = ", ".join("%s (%s)" % (w, ", ".join(READY_SITES[w])) if w in READY_SITES else w for w in r["sites"])
     if r.get("clean"):
         env["ISO_CLEAN"] = "1"
+    if r.get("packages"):
+        env["ISO_PACKAGES"] = r["packages"]
     a += env_flags(env)
     a += ["--mount", mount(os.path.join(d, "in"), "/iso-in", True), "--mount", mount(os.path.join(d, "out"), "/iso-out", False),
           "--mount", mount(r["folder"], r["folder"], False)]
@@ -1322,6 +1325,8 @@ def run_args(r, facts, hosts, publics, door):
         a += ["--mount", mount(p, p, True)]
     for g in r["guards"]:
         a += ["--mount", mount(g, g, True)]
+    if r.get("packages"):
+        a += ["--mount", mount(state("packages"), "/iso-packages", True)]
     a += ["-w", r["folder"], r["image"], "session"]
     return a
 
@@ -1489,6 +1494,9 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
             r["clean"] = True
         if made:
             r["copy"] = made[0]
+        packages = store_use(r)
+        if packages:
+            r["packages"] = packages
         for p in (d, os.path.join(d, "in"), os.path.join(d, "in", "inbox"), os.path.join(d, "out")):
             os.mkdir(p, 0o700)
         os.chmod(os.path.join(d, "in"), IN_MODE)  # past the umask
@@ -1524,6 +1532,171 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
     r.pop("starting")
     save_run(r)
     return r
+
+
+# ── The store of packages: filled here, read-only in every session ─────────────────────────────
+
+LOCKS = ("package-lock.json", "uv.lock", "requirements.txt")
+FILL_SITES = ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]
+FILL_MINUTES = 30
+WHEEL = re.compile(r"^[A-Za-z0-9_.+!-]{1,200}\.whl$")
+
+
+def stored():
+    """{"npm": [paths], "pip": [paths]} of what is in the store."""
+    found = {"npm": [], "pip": []}
+    for kind in found:
+        for d, _, files in os.walk(state("packages", kind)):
+            found[kind] += [os.path.join(d, n) for n in files]
+    return found
+
+
+def store_use(r):
+    """How the session of [r] uses the store, in words for inside.py: a kind's own website first asked when the store
+    lacks something, or `only` the store where that website isn't in its reach. Empty with nothing in the store."""
+    have, reach, own = stored(), reach_of(r), names_of(r.get("sites") or [])
+
+    def how(names):
+        return "first" if reach == "internet" or (reach == "sites" and all(holds(own, n) for n in names)) else "only"
+    return " ".join("%s:%s" % (kind, how(names)) for kind, names in (("npm", FILL_SITES[:1]), ("pip", FILL_SITES[1:])) if have[kind])
+
+
+def read_locks(project):
+    """The bytes of the lock files at the top of [project]."""
+    locks = {n: read_plain(os.path.join(project, n), 32 * 1024 * 1024) for n in LOCKS}
+    locks = {n: data for n, data in locks.items() if data}
+    if not locks:
+        raise Refused("%s has none of %s at its top, so there is nothing to go by." % (clean(project), ", ".join(LOCKS)))
+    return locks
+
+
+def sum_of(path, kind):
+    h = hashlib.new(kind)
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h
+
+
+def take_in(fetched, locks):
+    """Moves what was fetched into the store: only a plain file whose sum stands in the lock files' own text. The container
+    that fetched it isn't taken at its word. Returns (how many, their bytes, what was left out)."""
+    text, n, size, left_out = b"\n".join(locks.values()), 0, 0, []
+    for kind in ("npm", "pip"):
+        folder = os.path.join(fetched, kind)
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) and not os.path.islink(folder) else []:
+            path = os.path.join(folder, name)
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                left_out.append("%s %s: not a plain file" % (kind, name))
+                continue
+            os.chmod(path, 0o444)
+            if kind == "npm":
+                h = sum_of(path, "sha512")
+                ok = h.hexdigest() == name and b"sha512-" + base64.b64encode(h.digest()) in text
+                to = state("packages", "npm", name[:2], name[2:4], name[4:])
+            else:
+                ok = bool(WHEEL.match(name)) and b"sha256:" + sum_of(path, "sha256").hexdigest().encode() in text
+                to = state("packages", "pip", name)
+            if not ok:
+                left_out.append("%s %s: its sum isn't in the lock files" % (kind, name[:60]))
+            elif not os.path.lexists(to):
+                os.makedirs(os.path.dirname(to), mode=0o700, exist_ok=True)
+                size += os.path.getsize(path)
+                os.rename(path, to)
+                n += 1
+            elif sum_of(to, "sha256").digest() != sum_of(path, "sha256").digest():
+                left_out.append("%s %s: the store has another file of that name, which stays" % (kind, name))
+    return n, size, left_out
+
+
+def fetch_args(r, facts, hosts, publics, door):
+    """`docker run` for the container that fetches: the session's own flags, with no folder of anyone's and no sign-in."""
+    d = run_dir(r["ref"])
+    a = ["run", "-d", "--network", network_name(r["ref"])]
+    a += hardened(container_name(r["ref"]), r, facts, CAPS, [
+        "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777",
+        "--memory", "6g", "--memory-swap", "6g", "--pids-limit", "256", "--cpus", str(min(2, facts["cpus"])),
+        "--dns", "127.0.0.1", "--dns-search", "."])
+    a += env_flags({"ISO_UID": os.getuid(), "ISO_GID": os.getgid(), **hard_env(r), "ISO_NET": "sites", "ISO_DOOR": door,
+                    "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics)})
+    a += ["--mount", mount(os.path.join(d, "in"), "/iso-in", True), "--mount", mount(os.path.join(d, "out"), "/iso-out", False)]
+    return a + [r["image"], "fetch"]
+
+
+def fill(project):
+    why = obstacles(needs_token=False)
+    if why:
+        raise Refused(" ".join(why))
+    locks = read_locks(project)
+    facts, hosts, publics = docker_facts(), host_addresses(), public_addresses()
+    now = int(time.time() * 1000)
+    ref = str(uuid.uuid4())
+    d, name = run_dir(ref), container_name(ref)
+    # Not a session: it has no run.json, so nothing lists, watches or tells it.
+    r = {"ref": ref, "startedTime": now, "endBy": now + FILL_MINUTES * 60000, "image": image_record()["id"], "network": "sites", "sites": FILL_SITES}
+    out("Fetching what %s of %s name%s..." % (", ".join(locks), clean(project), "s" if len(locks) == 1 else ""))
+    try:
+        for p in (d, os.path.join(d, "in"), os.path.join(d, "out")):
+            os.mkdir(p, 0o700)
+        for n, data in locks.items():
+            store(os.path.join(d, "in", n), data)
+        store(os.path.join(d, "in", "have.json"), ["".join(os.path.relpath(p, state("packages", kind)).split(os.sep))
+                                                   for kind, paths in stored().items() for p in paths])
+        door, gateway = open_door(r, facts, hosts, publics, [], service=False)
+        args = fetch_args(r, facts, sorted({*hosts, gateway}), publics, door)
+        code, _, err = docker(*args, timeout=120)
+        if code != 0:
+            raise Refused("Docker couldn't start the container that fetches: %s" % last_line(err))
+        ready = wait_file(os.path.join(d, "out", "ready"), name, 90)
+        problems = mount_problems(args, inspect(name) or {}, [network_name(ref)]) if ready == "ok" else [clean(ready or "it stopped, or took too long")]
+        if problems:
+            raise Refused("The container that fetches didn't start as asked: %s." % "; ".join(problems))
+        code, status, _ = docker("wait", name, timeout=FILL_MINUTES * 60 + HARD_GRACE + 60)
+        report = load(os.path.join(d, "out", "report.json"))
+        if code != 0 or status.strip() != "0" or not isinstance(report, dict):
+            raise Refused("Fetching didn't come to its end (%s). Nothing was put into the store." % (status.strip() or "Docker didn't say how"))
+        with locked(state("lock")):
+            n, size, left_out = take_in(os.path.join(d, "out"), locks)
+    finally:
+        with uninterrupted():
+            with contextlib.suppress(Exception):
+                docker("rm", "-f", name, timeout=60)
+            with contextlib.suppress(Exception):
+                close_door(ref)
+            shutil.rmtree(d, ignore_errors=True)
+    said = report.get("leftOut")
+    left_out = [str(x) for x in said if isinstance(x, str)][:2000] + left_out if isinstance(said, list) else left_out
+    for x in left_out[:40]:
+        out("  left out: %s" % clean(x)[:300])
+    if len(left_out) > 40:
+        out("  left out: and %d more" % (len(left_out) - 40))
+    out("%d new in the store, %s." % (n, size_words(size)))
+    return 0
+
+
+def cmd_packages(words):
+    _, rest = parse(words, {})
+    if rest[:1] == ["fill"] and len(rest) == 2:
+        return fill(os.path.realpath(rest[1]))
+    if rest == ["empty"]:
+        with locked(state("lock")):
+            using = [r["ref"] for r in places() if r.get("packages")]
+            if using:
+                raise Refused("Not emptied: %s use%s it. Stop them first." % (", ".join(using), "s" if len(using) == 1 else ""))
+            if os.path.lexists(state("packages")):
+                shutil.rmtree(state("packages"))
+        out("The store is empty.")
+        return 0
+    if rest:
+        raise Usage("packages, packages fill <project>, or packages empty")
+    have = stored()
+    if not any(have.values()):
+        out("The store of packages is empty. `%s packages fill <project>` fetches what its lock files name." % SELF)
+        return 0
+    out("In the store, which sessions can read and never change:")
+    for kind, paths in have.items():
+        out("  %s: %d package%s, %s" % (kind, len(paths), "" if len(paths) == 1 else "s", size_words(sum(os.path.getsize(p) for p in paths))))
+    return 0
 
 
 # ── The words the mod calls ────────────────────────────────────────────────────────────────────
@@ -2224,6 +2397,8 @@ one only when the owner asked for it or agreed to it in this conversation.
    --clean        it is told nothing by the project: its CLAUDE.md, rules, settings, hooks, skills, agents and MCP
                   servers are not used (they stay as files it can read). For a fresh opinion. The owner's own are never
                   there. Say in the task what it needs to know of the project's rules.
+   Packages the owner put into the store are there without the internet: %(packages)s now. npm ci and
+   pip install find them by themselves, with any reach.
    --preset <name> starts one the way the owner saved it. What you say beside it may only narrow it (less time, less reach,
    clean); more than it holds is refused. The owner's presets now:
 %(presets)s
@@ -2300,12 +2475,13 @@ def cmd_guide(words):
             out("A start would go now.")
     out("")
     out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none",
+                 "packages": ", ".join("%d for %s" % (len(v), k) for k, v in stored().items() if v) or "none",
                  "presets": "\n".join("     " + x for x in preset_lines()) or "     none yet"})
     return 0
 
 
 COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "more": cmd_more, "stop": cmd_stop, "status": cmd_status,
-            "guide": cmd_guide, "setup": cmd_setup, "preset": cmd_preset, "limit": cmd_limit,
+            "guide": cmd_guide, "setup": cmd_setup, "preset": cmd_preset, "packages": cmd_packages, "limit": cmd_limit,
             "copies": cmd_copies}
 
 USAGE = """usage: agent-airlock <command>
@@ -2326,6 +2502,8 @@ USAGE = """usage: agent-airlock <command>
   more <id> [minutes]    more time (15 unless said), up to 240 minutes in all
   stop <id>
   limit [1|3|5|10|unlimited]   how many may run at once
+  packages | packages fill <project> | packages empty
+                     the store of npm and pip packages every session can read: fill fetches what a project's lock files name
   preset save <name> [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] | preset [list] | preset show <name> | preset remove <name>
                          ways to start one, for `run --preset <name>`; what is said beside it may only narrow it
   sites [show] | sites add <name>... | sites remove <name>...   the websites --sites may name

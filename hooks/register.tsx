@@ -303,7 +303,7 @@ function runsActing(command: string): boolean {
   const names = [...new Set([cmd.split('/').pop() ?? cmd, OWN_COMMAND])].map(escapeRe).join('|')
   // A line continued with a backslash is one command to the shell.
   const line = command.replace(/\\\r?\n/g, ' ')
-  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+(?:remove|clean)\\b|sites\\s+(?:add|remove)\\b|preset\\s+(?:save|remove)\\b`
+  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+(?:remove|clean)\\b|sites\\s+(?:add|remove)\\b|preset\\s+(?:save|remove)\\b|packages\\s+(?:fill|empty)\\b`
   return new RegExp(
     `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|more\\b|stop\\b|${settings})`,
   ).test(line)

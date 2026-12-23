@@ -1,7 +1,9 @@
 """The command's own tests: `python3 -m unittest discover -s test -p '*_test.py'`. No Docker, no sign-in, no network:
 test/stand-ins has a `docker`, a `claude` and an `ip`, and every run uses a throwaway home and state folder."""
+import base64
 import contextlib
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -125,7 +127,7 @@ class Setup(Case):
         self.assertEqual(os.stat(self.state).st_mode & 0o777, 0o700)
         self.assertNotIn(TOKEN, self.read(os.path.join(self.tmp, "docker", "calls.jsonl")))
         self.assertEqual(json.loads(self.read(os.path.join(self.tmp, "docker", "context.json"))),
-                         ["Dockerfile", "door.py", "entry.sh", "firewall.sh", "inside.py", "until.sh"])
+                         ["Dockerfile", "door.py", "entry.sh", "fetch.py", "firewall.sh", "inside.py", "until.sh"])
 
     def test_token_out_of_the_whole_output_of_setup_token(self):
         wrapped = "\x1b[32m\u2713\x1b[0m Created\n Your OAuth token (valid for 1 year):\n\n %s\n %s\n\n Store this token securely.\n" % (TOKEN[:30], TOKEN[30:])
@@ -426,6 +428,126 @@ class Presets(Case):
         self.write(self.state, "presets/wide.json", '{"minutes": 9999}')
         self.assertIn("can't be read", self.cmd("run", "--folder", self.folder, "--preset", "wide", stdin="x", code=1).stderr)
         self.assertEqual(len(self.calls("create")), n)
+
+
+class Packages(Case):
+    """The store: what goes in, and how a session has it. What the container fetches is in fetch_test.py."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_done()
+        self.project = self.copy("project")
+        self.fetched = os.path.join(self.tmp, "fetched")
+        os.makedirs(os.path.join(self.fetched, "npm"))
+        os.makedirs(os.path.join(self.fetched, "pip"))
+        self.env["FAKE_FETCHED"] = self.fetched
+        self.write(self.fetched, "report.json", json.dumps({"wanted": 2, "leftOut": ["npm odd: not from\x1b[31m registry.npmjs.org"]}))
+        self.good = hashlib.sha512(b"good").digest()
+        lock = {"packages": {"node_modules/good": {"integrity": "sha512-" + base64.b64encode(self.good).decode()}}}
+        self.write(self.project, "package-lock.json", json.dumps(lock))
+        self.write(self.project, "uv.lock", 'hash = "sha256:%s"\n' % hashlib.sha256(b"wheel").hexdigest())
+
+    def fill(self, code=0, **env):
+        return self.cmd("packages", "fill", self.project, code=code, **env)
+
+    def in_store(self):
+        root = os.path.join(self.state, "packages")
+        return sorted(os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "**"), recursive=True) if os.path.isfile(p))
+
+    def test_only_files_whose_sum_is_in_the_lock_files(self):
+        bad = hashlib.sha512(b"bad").hexdigest()
+        self.write(self.fetched, "npm/" + self.good.hex(), "good")
+        self.write(self.fetched, "npm/" + bad, "bad")
+        self.write(self.fetched, "npm/" + "0" * 128, "good")
+        self.write(self.fetched, "pip/a-1-py3-none-any.whl", "wheel")
+        self.write(self.fetched, "pip/b-1-py3-none-any.whl", "other")
+        self.write(self.fetched, "pip/setup.sh", "wheel")
+        os.symlink("/etc/passwd", os.path.join(self.fetched, "pip", "c-1-py3-none-any.whl"))
+        r = self.fill()
+        self.assertIn("2 new in the store", r.stdout)
+        self.assertIn("left out: npm odd: not from", r.stdout)
+        self.assertNotIn("\x1b", r.stdout)
+        self.assertEqual(r.stdout.count("its sum isn't in the lock files"), 4)
+        self.assertIn("not a plain file", r.stdout)
+        g = self.good.hex()
+        self.assertEqual(self.in_store(), ["npm/%s/%s/%s" % (g[:2], g[2:4], g[4:]), "pip/a-1-py3-none-any.whl"])
+        self.assertIn("npm: 1 package, 4 bytes", self.cmd("packages").stdout)
+        self.assertEqual(self.left("c-*", "d-*", "n-*"), 0)
+        self.assertEqual(os.listdir(os.path.join(self.state, "runs")), [])
+        # A second time: it is told what is there, and a name in the store is never given another content.
+        self.write(self.project, "uv.lock", 'hash = "sha256:%s"\n' % hashlib.sha256(b"other").hexdigest())
+        shutil.rmtree(os.path.join(self.fetched, "npm"))
+        os.unlink(os.path.join(self.fetched, "pip", "a-1-py3-none-any.whl"))
+        self.write(self.fetched, "pip/a-1-py3-none-any.whl", "other")
+        self.assertIn("has another file of that name", self.fill().stdout)
+        self.assertEqual(sorted(json.loads(self.read(os.path.join(self.tmp, "docker", "fetch-in", "have.json")))), sorted([g, "a-1-py3-none-any.whl"]))
+        self.assertEqual(self.read(os.path.join(self.state, "packages", "pip", "a-1-py3-none-any.whl")), "wheel")
+
+    def test_the_container_that_fetches_has_no_sign_in_and_no_folder(self):
+        self.fill()
+        [door], [run] = self.calls("create"), self.calls("run")
+        mounts = [v for f, v in zip(run, run[1:]) if f == "--mount"]
+        self.assertEqual([m.split("dst=")[1] for m in mounts], ["/iso-in,readonly", "/iso-out"])
+        self.assertEqual(run[-1], "fetch")
+        self.assertIn("ISO_NET=sites", door)
+        self.assertNotIn(self.project, json.dumps(self.calls()))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "docker", "fetch-in"))), ["have.json", "package-lock.json", "uv.lock"])
+        for flag in ("--read-only", "no-new-privileges"):
+            self.assertIn(flag, run)
+
+    def test_the_door_it_has_passes_no_messages(self):
+        wrapper = os.path.join(self.tmp, "seen")
+        os.mkdir(wrapper)
+        self.write(wrapper, "docker", '#!/bin/sh\n[ "$1" = start ] && find "%s" -name door.json -exec cp {} "%s" \\;\nexec "%s/docker" "$@"\n' % (self.state, wrapper, STAND_INS))
+        os.chmod(os.path.join(wrapper, "docker"), 0o755)
+        self.fill(PATH=wrapper + ":" + self.env["PATH"])
+        self.assertEqual(json.loads(self.read(os.path.join(wrapper, "door.json"))),
+                         {"reach": "sites", "service": False, "sites": ["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]})
+
+    def test_when_it_fails_nothing_goes_in_and_nothing_is_left(self):
+        self.write(self.fetched, "npm/" + self.good.hex(), "good")
+        self.assertIn("Nothing was put into the store", self.fill(code=1, FAKE_FETCH_EXIT="1").stderr)
+        self.assertEqual(self.in_store(), [])
+        self.assertEqual(self.left("c-*", "d-*", "n-*"), 0)
+        self.assertEqual(os.listdir(os.path.join(self.state, "runs")), [])
+        self.assertIn("none of package-lock.json, uv.lock, requirements.txt", self.cmd("packages", "fill", self.tmp, code=1).stderr)
+        for bad in (["fill"], ["fill", "a", "b"], ["drop"], ["empty", "x"]):
+            self.cmd("packages", *bad, code=2)
+
+    def test_a_session_reads_it_and_is_told_how(self):
+        self.write(self.fetched, "npm/" + self.good.hex(), "good")
+        self.write(self.fetched, "pip/a-1-py3-none-any.whl", "wheel")
+        self.cmd("limit", "unlimited")
+
+        def how(name, *flags):
+            ref = self.start(self.copy(name), "x", *flags, FAKE_AGENT="1")["ref"]
+            a = self.calls("run")[-1]
+            said = [v[13:] for v in a if v.startswith("ISO_PACKAGES=")]
+            return ref, said, "type=bind,src=%s/packages,dst=/iso-packages,readonly" % self.state in a
+        self.assertEqual(how("before")[1:], ([], False))
+        self.fill()
+        self.assertEqual(how("open")[1:], (["npm:first pip:first"], True))
+        self.assertEqual(how("some", "--sites", "packages")[1:], (["npm:first pip:first"], True))
+        self.assertEqual(how("half", "--sites", "registry.npmjs.org,pypi.org")[1:], (["npm:first pip:only"], True))
+        path = os.path.join(self.tmp, "docker", "claude.json")
+        self.until(lambda: os.path.exists(path))
+        os.unlink(path)
+        ref, said, _ = how("shut", "--no-internet")
+        self.assertEqual(said, ["npm:only pip:only"])
+        self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
+        env = json.loads(self.read(path))["env"]
+        self.assertEqual((env["npm_config_offline"], env["PIP_NO_INDEX"], env["PIP_FIND_LINKS"]), ("true", "1", os.path.join(self.state, "packages", "pip")))
+        g = self.good.hex()
+        link = os.path.join(env["HOME"], ".npm/_cacache/content-v2/sha512", g[:2], g[2:4], g[4:])
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(self.read(link), "good")
+        self.assertIn("1 for npm, 1 for pip now", self.cmd("guide").stdout)
+        self.assertIn("Not emptied", self.cmd("packages", "empty", code=1).stderr)
+        for r in os.listdir(os.path.join(self.state, "runs")):
+            self.cmd("stop", r)
+        self.cmd("packages", "empty")
+        self.assertEqual(self.in_store(), [])
+        self.assertIn("is empty", self.cmd("packages").stdout)
 
 
 class Refusals(Case):

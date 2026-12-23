@@ -22,6 +22,7 @@ import time
 
 IN = os.environ.get("ISO_IN", "/iso-in")
 OUT = os.environ.get("ISO_OUT", "/iso-out")
+STORE = os.environ.get("ISO_STORE", "/iso-packages")
 EXIT_TIME, EXIT_STOP, EXIT_AGENT, EXIT_FINISHED = 40, 41, 42, 43
 EVENTS_MAX = 100 * 1024 * 1024
 LINE_MAX = 4 * 1024 * 1024
@@ -138,6 +139,29 @@ def setup_home(folders):
     if os.environ.get("ISO_NET") == "sites":  # asking Claude's site about each page first would be refused
         os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
         write_new(os.path.join(home, ".claude", "settings.json"), b'{"skipWebFetchPreflight": true}')
+
+
+def use_store(how):
+    """What npm and pip are told, so that they look into the store of packages first. [how]: for each of them, `npm:first` or
+    `npm:only` (its own website isn't in this session's reach). npm finds a file by its sum in a cache folder of its own, where
+    each one here is a link into the store: new ones are written beside them, never into the store, which is read-only.
+    pip has no way to prefer the store: where PyPI answers, pip takes a file from there, and from the store what PyPI lacks."""
+    env = {}
+    for word in how.split():
+        what, _, mode = word.partition(":")
+        if what == "npm":
+            cache = os.path.join(os.environ["HOME"], ".npm", "_cacache", "content-v2", "sha512")
+            for d, _, files in os.walk(os.path.join(STORE, "npm")):
+                here = os.path.join(cache, os.path.relpath(d, os.path.join(STORE, "npm")))
+                for n in files:
+                    os.makedirs(here, exist_ok=True)
+                    os.symlink(os.path.join(d, n), os.path.join(here, n))
+            env["npm_config_offline" if mode == "only" else "npm_config_prefer_offline"] = "true"
+        elif what == "pip":
+            env["PIP_FIND_LINKS"] = os.path.join(STORE, "pip")
+            if mode == "only":
+                env["PIP_NO_INDEX"] = "1"
+    return env
 
 
 def inbox(after):
@@ -263,6 +287,7 @@ def run():
     for n, v in (("HTTPS_PROXY", "http://" + door), ("HTTP_PROXY", "http://" + door),
                  ("NO_PROXY", "localhost,127.0.0.1,::1," + door.split(":")[0])):
         env[n] = env[n.lower()] = v
+    env.update(use_store(os.environ.get("ISO_PACKAGES", "")))
     for k in [k for k in env if k.startswith("ISO_")]:
         del env[k]
     proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
