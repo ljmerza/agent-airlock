@@ -3,7 +3,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { engine, moving, run, said, tool, yes } from './engine'
+import { engine, moving, run, said, tool, typed, yes } from './engine'
 import { COPY, FAKE, ID, installFake, type FakeOptions } from './fake'
 
 const PROJECT = '/tmp/project'
@@ -110,5 +110,18 @@ test('the model has no tool for copies, and removing one in a shell asks', mode(
   expect(got.tools.filter((t) => t.includes('cop'))).toEqual([])
   const bash = async (command: string) => (await $.tool.check({ tool: 'Bash', input: { command }, tool_use_id: 't' })).decision
   expect(await bash('agent-airlock copies remove 11111111 --force')).toBe('ask')
+  expect(await bash('agent-airlock copies clean --yes')).toBe('ask')
   expect(await bash('agent-airlock copies')).toBe('allow')
+})
+
+test('/airlock copies shows the list; clean runs only when the person types it', mode('can'), async ($, on) => {
+  const { calls } = await session($, on)
+  const slash = async (args: string, kind?: 'composer' | 'sdk') => (await $.command.run(typed(args, kind))).text ?? ''
+  const ran = () => calls.filter((c) => c.argv[1] === 'copies').map((c) => c.argv.slice(2).join(' '))
+  expect(await slash('copies')).toContain('its work is back')
+  expect(await slash('copies clean', 'sdk')).toContain('only when you type it')
+  expect(await slash('copies wipe')).toBe('Usage: /airlock copies [clean]')
+  expect(ran()).toEqual([''])
+  expect(await slash('copies clean')).toContain('Removed 1')
+  expect(ran()).toEqual(['', 'clean --yes'])
 })

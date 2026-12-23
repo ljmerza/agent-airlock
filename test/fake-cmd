@@ -42,7 +42,11 @@ status)
   fi
   ;;
 copies)
-  echo "[]"
+  case "${1:-}" in
+  --json) echo "[]" ;;
+  clean) echo "No copy can go without losing work." ;;
+  *) echo "No copies." ;;
+  esac
   ;;
 limit)
   echo "Isolated sessions at once: 1"

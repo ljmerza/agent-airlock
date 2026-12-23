@@ -45,7 +45,7 @@ own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fa
 The guide tells the model to use the tools, never the command's `run`, `tell`, `more` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
 the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell`, `more` or `stop`,
-or by `setup`, a new `limit`, `sites add` or `remove`, or `copies remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+or by `setup`, a new `limit`, `sites add` or `remove`, or `copies remove` or `clean`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
@@ -66,8 +66,8 @@ followed session waits for you or has ended. They use fixed words, never the age
 `watch` says it started; then the old `watch` is ended.
 
 **`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`,
-`limit [n]`, `context off|can|always|show` (below).
-`stop`, `limit <n>` and `context always` run only when the person types them (or sends them through Remote Control);
+`copies [clean]`, `limit [n]`, `context off|can|always|show` (below).
+`stop`, `copies clean`, `limit <n>` and `context always` run only when the person types them (or sends them through Remote Control);
 the model's way to stop one is `airlock_stop`.
 
 What `watch` prints is the isolated session's own words. The mod labels it so everywhere it hands it to the model.
@@ -194,9 +194,11 @@ behind**, and the answer says how many: they are where secrets tend to be, and c
 repository's git filters. `run`, `watch` and `stop` say where the copy is and how to bring the work back: `git fetch`
 from the copy, look, then merge.
 
-Copies stay until you remove them. `agent-airlock copies` lists them; `agent-airlock copies remove <id>` refuses one a
-session uses, and one with changes, or commits that are in no branch or tag of the source, unless you add `--force`.
-Ignored files don't count as changes and go with it. The model has no tool for this.
+Copies stay until you remove them. `agent-airlock copies` lists them, with how large each is and whether its work is back;
+`agent-airlock copies remove <id>` refuses one a session uses, and one with changes, or commits that are in no branch or tag of the source,
+unless you add `--force`. `agent-airlock copies clean` shows all those it would take without `--force`, with the room they free, asks
+once (`--yes` for scripts), and removes exactly those. Ignored files don't count as changes and go with a copy. In Claude Code, `/airlock copies`
+shows the list, and `/airlock copies clean` removes; only you can type that, and the model has no tool for it.
 
 ## The command
 
@@ -208,7 +210,7 @@ a session wrote, which needs `jq` and much care in a shell.
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
 agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--linger N] [--no-internet | --sites <list>] [--clean] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | more <id> [minutes] | stop <id>
-agent-airlock copies | copies remove <id> [--force]
+agent-airlock copies | copies remove <id> [--force] | copies clean [--yes]
 agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 

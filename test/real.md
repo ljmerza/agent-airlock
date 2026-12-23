@@ -109,3 +109,8 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     Three with `--minutes 1`, each with `inside.py` frozen as in step 8. One left alone: gone at 174 s (1 minute and the 2 of the hard stop).
     One given `more <id> 2` at once: gone at 302 s. One given the same, with root's timer frozen too: Docker's health check ended it at 333 s.
     Each door was gone about 20 seconds after its session.
+
+19. **Old copies.** After a few sessions with `--copy`: `$IS copies`, then `$IS copies clean`, answer `n`, then again and `y`.
+    See: each with its size and whether its work is back; one question with the room it frees; the ones in use, or with work that wasn't fetched, stay.
+    In Claude Code, `/airlock copies` shows the same list, and `/airlock copies clean` removes. (The command's part is in `test/command_test.py`, with real git
+    and a real terminal; in Claude Code it is **not yet run**.)

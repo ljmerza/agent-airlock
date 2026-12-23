@@ -297,7 +297,7 @@ function runsActing(command: string): boolean {
   const names = [...new Set([cmd.split('/').pop() ?? cmd, OWN_COMMAND])].map(escapeRe).join('|')
   // A line continued with a backslash is one command to the shell.
   const line = command.replace(/\\\r?\n/g, ' ')
-  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+remove\\b|sites\\s+(?:add|remove)\\b`
+  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+(?:remove|clean)\\b|sites\\s+(?:add|remove)\\b`
   return new RegExp(
     `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|more\\b|stop\\b|${settings})`,
   ).test(line)
@@ -622,6 +622,15 @@ async function limitCommand($: EngineInterface, want: string | undefined, isPers
   return `At most ${want} at once, from now on (the mod\u2019s maxSessions). What already runs keeps running.`
 }
 
+/** `/airlock copies [clean]`: the copies the command made; removing those whose work is back is for the person alone. */
+async function copiesCommand($: EngineInterface, what: string | undefined, isPerson: boolean): Promise<string> {
+  if (what !== undefined && what !== 'clean') return 'Usage: /airlock copies [clean]'
+  if (what === 'clean' && !isPerson) return '/airlock copies clean runs only when you type it yourself.'
+  // Typing it is the yes the command asks for at a terminal.
+  const r = await call($, what === 'clean' ? ['copies', 'clean', '--yes'] : ['copies'], { timeoutMs: 5 * 60_000 })
+  return r.ok ? r.stdout.trimEnd() + (what === 'clean' || !r.stdout.includes('copies clean') ? '' : '\nHere, type /airlock copies clean.') : r.why
+}
+
 /** Asks `status` whether a start could go here; what `tellSessions` says depends on it. */
 async function lookReady($: EngineInterface, timeoutMs: number): Promise<Ran> {
   readyAt = await $.clock.now()
@@ -832,8 +841,8 @@ export const register: Register = (on, options) => {
     })
     await $.command.register({
       name: 'airlock',
-      description: 'Agent Airlock: status, watch [id] (opens the pane), stop <id>, limit [n], context off|can|always|show',
-      argumentHint: 'status | watch [id] | stop <id> | limit [n] | context off|can|always|show',
+      description: 'Agent Airlock: status, watch [id] (opens the pane), stop <id>, copies [clean], limit [n], context off|can|always|show',
+      argumentHint: 'status | watch [id] | stop <id> | copies [clean] | limit [n] | context off|can|always|show',
     })
     // Asked once, briefly: the first prompt waits for session.start.
     await lookReady($, 5_000)
@@ -1072,8 +1081,9 @@ export const register: Register = (on, options) => {
       return { text: r.ok ? r.stdout.trim() || 'Stopped.' : r.why }
     }
     if (sub === 'limit') return { text: await limitCommand($, arg, PERSON.has(e.origin.kind)) }
+    if (sub === 'copies') return { text: await copiesCommand($, arg, PERSON.has(e.origin.kind)) }
     if (sub === 'context') return { text: await contextCommand($, arg, PERSON.has(e.origin.kind)) }
-    return { text: 'Usage: /airlock status | watch [id] | stop <id> | limit [n] | context off|can|always|show' }
+    return { text: 'Usage: /airlock status | watch [id] | stop <id> | copies [clean] | limit [n] | context off|can|always|show' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

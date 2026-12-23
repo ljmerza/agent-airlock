@@ -623,12 +623,77 @@ class Copies(Case):
         self.assertIn("in use by " + r["ref"], self.cmd("copies").stdout)
         self.assertIn("still uses it", self.cmd("copies", "remove", c["id"], "--force", code=1).stderr)
         self.cmd("stop", r["ref"])
-        self.assertIn("nothing that wasn't fetched", self.cmd("copies").stdout)
+        self.assertIn("no work was committed in it", self.cmd("copies").stdout)
         self.assertIn("Removed", self.cmd("copies", "remove", c["id"]).stdout)
         self.assertFalse(os.path.exists(c["path"]))
         self.assertEqual(self.cmd("copies").stdout, "No copies.\n")
         self.cmd("copies", "remove", c["id"], code=1)
         self.cmd("copies", "remove", "../../x", code=1)
+
+    def several(self):
+        """Copies: one with nothing in it, one fetched, one not, one with a change, one in use, one whose folder is gone."""
+        source = self.project()
+        self.cmd("limit", "unlimited")
+        found = {}
+        for name in ("none", "back", "unfetched", "changed", "used", "gone"):
+            r = self.copied(source)
+            found[name] = c = r["copy"]
+            if name != "used":
+                self.cmd("stop", r["ref"])
+            if name in ("back", "unfetched"):
+                self.commit(c["path"], name + ".txt")
+        subprocess.run(found["back"]["bringBack"][0], shell=True, check=True, capture_output=True)
+        self.write(found["changed"]["path"], "new.txt", "x")
+        self.write(found["back"]["path"], ".git/info/exclude", "big\n")
+        self.write(found["back"]["path"], "big", "x" * 3000000)
+        shutil.rmtree(found["gone"]["path"])
+        return found
+
+    def there(self, found):
+        return {n for n, c in found.items() if os.path.exists(os.path.join(self.state, "copies", c["id"] + ".json"))}
+
+    def test_the_list_says_how_large_and_whether_the_work_is_back(self):
+        found = self.several()
+        rows = {x.split()[0]: x for x in self.cmd("copies").stdout.splitlines()}
+        said = {n: rows[c["id"]] for n, c in found.items()}
+        for name, words in (("none", "no work was committed in it"), ("back", ": its work is back"), ("unfetched", "its work isn't back: it has commits"),
+                            ("changed", "its work isn't back: it has 1 uncommitted file"), ("used", "in use by"), ("gone", "its folder is gone")):
+            self.assertIn(words, said[name])
+        self.assertRegex(said["back"], r"  (2\.9|3(\.\d)?) MB  ")
+
+    def test_clean_removes_exactly_those_that_lose_nothing(self):
+        found = self.several()
+        r = self.cmd("copies", "clean", code=1)
+        self.assertIn("nobody can be asked here", r.stderr)
+        self.assertEqual(self.there(found), set(found), "nothing goes before a yes")
+        for name, c in found.items():
+            self.assertEqual(c["id"] in r.stdout, name in ("none", "back", "gone"), name)
+        r = self.cmd("copies", "clean", "--yes")
+        self.assertRegex(r.stdout, r"Removed 3, (2\.9|3(\.\d)?) MB freed\.")
+        self.assertEqual(self.there(found), {"unfetched", "changed", "used"})
+        self.assertTrue(all(os.path.isdir(found[n]["path"]) for n in ("unfetched", "changed", "used")))
+        self.assertIn("No copy can go", self.cmd("copies", "clean", "--yes").stdout)
+        for bad in (["clean", "--force"], ["remove", "x", "--yes"], ["--yes"], ["clean", "x"], ["tidy"]):
+            self.cmd("copies", *bad, code=2)
+
+    def test_clean_asks_once_at_a_terminal(self):
+        source, c = self.finished()
+        import pty
+
+        def answer(text):
+            at, there = pty.openpty()
+            p = subprocess.Popen([COMMAND, "copies", "clean"], stdin=there, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+            os.write(at, text.encode())
+            said, asked = p.communicate(timeout=30)
+            os.close(at)
+            os.close(there)
+            self.assertEqual(asked.count("Remove these 1 and free"), 1)
+            return said
+        for no in ("\n", "n\n", "maybe\n"):
+            self.assertIn("Nothing removed.", answer(no))
+        self.assertTrue(os.path.isdir(c["path"]))
+        self.assertIn("Removed 1", answer("y\n"))
+        self.assertFalse(os.path.exists(c["path"]))
 
     def test_commits_are_kept_until_fetched(self):
         source, c = self.finished()
