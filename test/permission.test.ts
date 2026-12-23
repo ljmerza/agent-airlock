@@ -158,10 +158,12 @@ test('the mod\u2019s own command, by name or path, is asked about like the confi
     'agent-airlock setup --update',
     'agent-airlock limit unlimited',
     'agent-airlock limit 10',
+    'agent-airlock sites add evil.example',
+    '/x/agent-airlock sites remove github',
   ]) {
     expect(await check(command), command).toBe('ask')
   }
-  for (const command of ['agent-airlock status', 'agent-airlock limit', `agent-airlock watch ${ID}`, 'ls bin/agent-airlock']) {
+  for (const command of ['agent-airlock status', 'agent-airlock limit', 'agent-airlock sites', 'agent-airlock sites show', `agent-airlock watch ${ID}`, 'ls bin/agent-airlock']) {
     expect(await check(command), command).toBe('allow')
   }
 })

@@ -52,6 +52,25 @@ test('airlock_start hands over no_internet and clean, each by itself, and says w
   expect((await flags({ no_internet: 'yes', clean: 1 })).argv).toEqual(['--json'])
 })
 
+test('airlock_start hands over sites as one list, and says them', OPTIONS, async ($, on) => {
+  engine(on)
+  const calls = installFake(on)
+  mock.clock(on)
+  const r = said(await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x', sites: ['packages', '*.example.com'] }))
+  expect(calls.find((c) => c.argv[1] === 'run')?.argv.slice(-3)).toEqual(['--sites', 'packages,*.example.com', '--json'])
+  expect(r).toContain(', only packages, *.example.com, stops at')
+})
+
+test('sites that can’t be read start nothing, never one with the whole internet', OPTIONS, async ($, on) => {
+  engine(on)
+  const calls = installFake(on)
+  mock.clock(on)
+  for (const sites of ['github', [], [''], [1], {}, false]) {
+    expect((await run($, 'airlock_start', { folder: '/tmp/copy', task: 'x', sites })).deny, JSON.stringify(sites)).toContain('a list of website names')
+  }
+  expect(calls).toHaveLength(0)
+})
+
 test('airlock_start runs the command with the task on stdin, opens the pane, then follows it', OPTIONS, async ($, on) => {
   const got = engine(on)
   const calls = installFake(on)

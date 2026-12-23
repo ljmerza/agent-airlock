@@ -60,7 +60,7 @@ guide)
   echo "1. Make a copy, on a new branch from the newest main. Give it the copy, never the real folder."
   ;;
 run)
-  folder="" json=0 copy="" net=internet clean=""
+  folder="" json=0 copy="" net=internet clean="" sites="" reach="internet only"
   while [ $# -gt 0 ]; do
     case "$1" in
     --folder) folder=$2; shift 2 ;;
@@ -68,6 +68,7 @@ run)
     --copy) copy=1; shift ;;
     --json) json=1; shift ;;
     --no-internet) net=claude; shift ;;
+    --sites) net=sites; sites=",\"sites\":[\"${2//,/\",\"}\"]"; reach="only $2"; shift 2 ;;
     --clean) clean=',"clean":true'; shift ;;
     --) shift; break ;;
     *) break ;;
@@ -89,9 +90,9 @@ run)
     folder=$made
   fi
   if [ $json = 1 ]; then
-    echo "{\"ref\":\"$ID\",\"folder\":\"$folder\",\"reads\":[],\"network\":\"$net\"$clean,\"startedTime\":$T,\"endBy\":$((T + 1800000))$extra}"
+    echo "{\"ref\":\"$ID\",\"folder\":\"$folder\",\"reads\":[],\"network\":\"$net\"$sites$clean,\"startedTime\":$T,\"endBy\":$((T + 1800000))$extra}"
   else
-    [ $net = claude ] && reach="no internet" || reach="internet only"
+    [ "$net" = claude ] && reach="no internet"
     echo "Started $ID  $folder, $reach${clean:+, clean start}, stops at 12:30 at the latest"
   fi
   ;;

@@ -308,6 +308,68 @@ class Container(Case):
         self.assertEqual(self.calls("run"), [])
 
 
+class Sites(Case):
+    """`--sites`, and the owner's lists it may name a part of."""
+
+    def refused(self, folder, sites, words, code=1):
+        r = self.cmd("run", "--folder", folder, "--sites", sites, stdin="x", code=code)
+        self.assertIn(words, r.stderr, sites)
+
+    def test_what_the_door_is_told(self):
+        self.setup_done()
+        self.cmd("sites", "add", "*.npmjs.org", "docs.example.com")
+        r = self.start(self.copy(), "x", "--sites", "github, registry.npmjs.org", "--sites", "security.ubuntu.com")
+        self.assertEqual((r["network"], r["sites"]), ("sites", ["github", "registry.npmjs.org", "security.ubuntu.com"]))
+        told = json.loads(self.read(self.run_dir(r["ref"], "door-in", "door.json")))
+        self.assertEqual(told["reach"], "sites")
+        self.assertIn("api.github.com", told["sites"])
+        self.assertIn("registry.npmjs.org", told["sites"])
+        self.assertNotIn("pypi.org", told["sites"])
+        env = [dict(v.split("=", 1) for f, v in zip(a, a[1:]) if f == "-e") for a in (self.calls("create")[0], self.calls("run")[0])]
+        self.assertEqual([e["ISO_NET"] for e in env], ["sites", "sites"])
+        self.assertIn("api.github.com", env[1]["ISO_SITES"])
+        self.assertIn("only github, registry.npmjs.org, security.ubuntu.com, stops at", self.cmd("status").stdout)
+
+    def test_only_a_part_of_the_owners_lists(self):
+        self.setup_done()
+        folder = self.copy()
+        self.refused(folder, "example.com", "Not on the owner's list of websites: example.com. Only the owner can add to it, in a terminal: %s sites add example.com" % COMMAND)
+        self.refused(folder, "github,*.github.com", "sites add '*.github.com'")
+        self.refused(folder, "evilgithub.com", "Not on")
+        self.cmd("sites", "add", "*.example.com")
+        self.refused(folder, "example.com", "Not on")
+        self.refused(folder, "*.com.example.org", "Not on")
+        self.cmd("sites", "remove", "github")
+        self.refused(folder, "github", "Not on")
+        self.refused(folder, "api.github.com", "Not on")
+        self.assertEqual(self.calls("create"), [])
+        self.start(folder, "x", "--sites", "a.example.com,*.b.example.com,pypi.org")
+
+    def test_words_for_sites(self):
+        self.setup_done()
+        folder = self.copy()
+        for bad in ("", " , ", "*", "*.com", "com", "localhost", "10.0.0.1", "https://github.com", "github.com/x", "github.com:443", "a..b", "ex\u00e4mple.com", "-a.com"):
+            self.cmd("run", "--folder", folder, "--sites", bad, stdin="x", code=2)
+            self.cmd("sites", "add", bad, code=2)
+        self.cmd("run", "--folder", folder, "--sites", "github", "--no-internet", stdin="x", code=2)
+        self.cmd("sites", "add", code=2)
+        self.cmd("sites", "drop", "x.com", code=2)
+        self.cmd("sites", "remove", "x.com", code=1)
+        self.assertEqual(self.calls("create"), [])
+
+    def test_the_list_is_kept_and_shown(self):
+        text = self.cmd("sites").stdout
+        self.assertIn("  packages: registry.npmjs.org, pypi.org", text)
+        self.assertIn("  github: github.com", text)
+        self.cmd("sites", "add", "Docs.Example.com.")
+        self.assertIn("  docs.example.com\n", self.cmd("sites", "show").stdout)
+        self.assertIn("packages, github, docs.example.com\n", self.cmd("guide").stdout)
+        self.cmd("sites", "remove", "docs.example.com", "packages", "github")
+        self.assertIn("  none\n", self.cmd("sites").stdout)
+        self.write(self.state, "sites.json", "{broken")
+        self.assertIn("can't be read", self.cmd("sites", code=1).stderr)
+
+
 class Refusals(Case):
     def refused(self, path, words, flag="--folder"):
         extra = [] if flag == "--folder" else ["--folder", self.good]
@@ -796,7 +858,7 @@ class Whole(Case):
         path = os.path.join(self.tmp, "docker", "claude.json")
 
         def argv(*flags):
-            self.start(self.copy("c%d" % len(flags)), "x", *flags, FAKE_AGENT="1")
+            self.start(self.copy("c" + "".join(flags)), "x", *flags, FAKE_AGENT="1")
             self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
             found = json.loads(self.read(path))["argv"]
             os.unlink(path)
@@ -812,6 +874,10 @@ class Whole(Case):
         self.assertEqual(shut[at + 1:at + 5], ["AskUserQuestion", "WebSearch", "WebFetch", "--append-system-prompt"])
         self.assertIn("no internet", shut[at + 5])
         self.assertNotIn("--strict-mcp-config", shut)
+        some = argv("--sites", "github")
+        at = some.index("--disallowedTools")
+        self.assertEqual(some[at + 1:at + 4], ["AskUserQuestion", "WebSearch", "--append-system-prompt"])
+        self.assertIn("api.github.com", some[at + 4])
         clean = argv("--no-internet", "--clean")
         self.assertEqual(clean[-3:], ["--setting-sources", "user", "--strict-mcp-config"])
 
@@ -948,12 +1014,19 @@ class Firewall(unittest.TestCase):
         for tried in ("http://1.1.1.1:443/", "http://9.9.9.9:80/", "http://160.79.104.10:80/", "http://192.168.1.20:9/"):
             self.assertIn(tried, log)
 
+    def test_approved_websites_only_one_port_out(self):
+        r, log = self.fire("iso-host", mode="sites")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rules = [x for x in log.splitlines() if x.startswith("iptables -A OUTPUT")]
+        self.assertEqual(rules[-2:], ["iptables -A OUTPUT -p tcp --dport 443 -j ACCEPT",
+                                      "iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited"])
+
     def test_no_internet_that_cannot_be_proven_does_not_start(self):
         self.assertIn("a try at the internet 1.1.1.1:443 wasn't refused", self.fire("iso-host", mode="claude", rest="0")[0].stderr)
         for claude in ("", "10.0.0.5", "160.79.104.10,192.168.1.1", "api.anthropic.com", "0.0.0.0/0"):
             self.assertEqual(self.fire("iso-host", mode="claude", claude=claude)[0].returncode, 1, claude)
         r = subprocess.run(["bash", os.path.join(ROOT, "image", "firewall.sh"), "open"], capture_output=True, text=True)
-        self.assertEqual((r.returncode, r.stderr), (1, "iso-fw: mode is internet, claude, session or public, not open\n"))
+        self.assertEqual((r.returncode, r.stderr), (1, "iso-fw: mode is internet, sites, claude, session or public, not open\n"))
 
     def test_the_door_hears_the_session_alone(self):
         for mode in ("internet", "claude"):

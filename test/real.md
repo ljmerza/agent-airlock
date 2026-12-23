@@ -89,3 +89,11 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     `docker kill` the session's container alone: the door is gone about 20 to 40 seconds later, `status` removes the network.
     With `--no-internet`: `curl` through the proxy gets 403 for every place, and a request to `/v1/messages` with a web search tool too.
     **Not yet run with a real sign-in:** that the real service takes what the door sends.
+
+16. **Approved websites** (**run on Linux on 2026-12-22 with `test/real/try.py`**, whose task was these commands).
+    `$T run --folder <copy> --sites packages,github "RUN ..."` with: `npm view left-pad version`, `pip download --no-deps six`, `git ls-remote
+    https://github.com/octocat/Hello-World`, a file each from proxy.golang.org, crates.io and Maven, all of which work;
+    `curl https://example.com` and `curl http://pypi.org`: 403.
+    `openssl s_client -proxy ${HTTPS_PROXY#http://} -connect registry.npmjs.org:443 -servername example.com`: no certificate comes back; with
+    `-servername registry.npmjs.org` it does. Then `$T tell <id> "FETCH https://pypi.org/project/six/"`: Claude's page reading works; for example.com it says
+    "proxy refused the connection". `$IS run --folder <copy> --sites example.com x`: refused, with the words to add it.

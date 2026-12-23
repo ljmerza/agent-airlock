@@ -6,8 +6,9 @@
 #   entry.sh door      the door beside it (door.py), which holds the sign-in and is the session's one way out
 #
 # Env (from the command): ISO_UID, ISO_GID, ISO_HARD (seconds since the epoch), ISO_HOST_ADDRS, ISO_PUBLIC_ADDRS,
-# ISO_NET (the reach: internet, none).
-#   session: ISO_CWD, ISO_FOLDERS, ISO_BASE, ISO_END, ISO_WARN, ISO_DOOR (address:port), ISO_CLEAN=1 (none of the folder's own instructions)
+# ISO_NET (the reach: internet, sites, none).
+#   session: ISO_CWD, ISO_FOLDERS, ISO_BASE, ISO_END, ISO_WARN, ISO_DOOR (address:port), ISO_CLEAN=1 (none of the folder's own instructions),
+#            ISO_SITES (the approved websites, in words for the agent)
 #   door:    ISO_DOOR_PORT, ISO_NET_GATEWAY, ISO_CLAUDE_ADDRS (with no internet: all it may reach)
 # The sign-in is never in the environment of either.
 set -eu
@@ -33,8 +34,8 @@ fail() {
 }
 
 case "$ROLE:${ISO_NET:-}" in
-  session:internet | session:none) mode=session ;;
-  door:internet) mode=internet ;;
+  session:internet | session:sites | session:none) mode=session ;;
+  door:internet | door:sites) mode="$ISO_NET" ;;
   door:none) mode=claude ;;
   *) fail "network: not one it knows" ;;
 esac
@@ -64,6 +65,6 @@ status=0
 as_user \
   env -i HOME="$HOME_DIR" USER=iso LOGNAME=iso SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin \
   ISO_CWD="$ISO_CWD" ISO_FOLDERS="${ISO_FOLDERS:-[]}" ISO_BASE="${ISO_BASE:-}" ISO_END="${ISO_END:-}" \
-  ISO_WARN="${ISO_WARN:-}" ISO_NET="$ISO_NET" ISO_DOOR="$ISO_DOOR" ISO_CLEAN="${ISO_CLEAN:-}" ISO_KILL_ALL=1 \
+  ISO_WARN="${ISO_WARN:-}" ISO_NET="$ISO_NET" ISO_DOOR="$ISO_DOOR" ISO_CLEAN="${ISO_CLEAN:-}" ISO_SITES="${ISO_SITES:-}" ISO_KILL_ALL=1 \
   python3 -I /iso-image/inside.py run || status=$?
 exit "$status"

@@ -3,7 +3,8 @@ which the session never gets, and answers two things on one port, to the session
 
   - Claude's service: POST /v1/messages and its count_tokens. It drops the sign-in that came with a request (which must be
     this session's made-up one), puts the owner's on, passes only headers it knows, and streams the answer.
-  - the web, as a proxy (CONNECT, and plain http), as far as the session's reach goes.
+  - the web, as a proxy (CONNECT, and plain http), as far as the session's reach goes: the internet, the websites the owner
+    approved (by the name asked for and the name in the TLS opening, which must agree), or none.
 
 It runs with no capabilities and no packages. The firewall around it (firewall.sh) refuses the home network, this
 machine and link-local addresses whatever this program does. What it is told is in /iso-in, which the session never sees:
@@ -32,6 +33,7 @@ CONNECTIONS_MAX = 256
 # How long the session's own line to the door may be gone before the door takes it that the session is.
 GONE_AFTER = 20
 CONNECT_WAIT, ANSWER_WAIT = 20, 1800
+HELLO_WAIT, HELLO_MAX = 20, 64 * 1024
 
 NAME = re.compile(r"^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 IPV4 = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
@@ -198,6 +200,66 @@ def open_public(host, port):
     raise No(502, "%s didn't answer (%s)" % (host, last))
 
 
+def hello_name(data):
+    """The one name in the TLS opening [data] begins with; None while more of it is needed. The name is sent in the clear,
+    and a server answers for the name it reads there: so this, not the CONNECT line, says which site is being talked to."""
+    said, at = b"", 0
+    while len(said) < 4 or len(said) < 4 + int.from_bytes(said[1:4], "big"):
+        if len(data) < at + 5:
+            return None if data[:3] in (b"", b"\x16", b"\x16\x03") or data[:2] == b"\x16\x03" else not_tls()
+        size = int.from_bytes(data[at + 3:at + 5], "big")
+        if data[at:at + 2] != b"\x16\x03" or not 0 < size <= 16640 or len(said) > HELLO_MAX:
+            not_tls()
+        if len(data) < at + 5 + size:
+            return None
+        said += data[at + 5:at + 5 + size]
+        at += 5 + size
+        if said[0] != 1:
+            not_tls()
+    body = said[4:4 + int.from_bytes(said[1:4], "big")]
+
+    def take(b, at, width):
+        """(the bytes a length of [width] at [at] says, where they end)."""
+        n = int.from_bytes(b[at:at + width], "big")
+        end = at + width + n
+        if len(b) < end or len(b) < at + width:
+            not_tls()
+        return b[at + width:end], end
+
+    at = 34  # version and random
+    for width in (1, 2, 1):  # session id, ciphers, compression
+        _, at = take(body, at, width)
+    more, _ = take(body, at, 2)
+    names, at, seen = [], 0, set()
+    while at < len(more):
+        kind = int.from_bytes(more[at:at + 2], "big")
+        data, at = take(more, at + 2, 2)
+        if kind in seen:
+            not_tls()
+        seen.add(kind)
+        if kind in (0xFE0D, 0xFFCE):
+            raise No(403, "the TLS opening hides a name (ECH), so it can't be told which website it is for")
+        if kind == 0:
+            entries, _ = take(data, 0, 2)
+            i = 0
+            while i < len(entries):
+                name, end = take(entries, i + 1, 2)
+                if entries[i] != 0:
+                    not_tls()
+                names.append(name)
+                i = end
+    if len(names) != 1:
+        raise No(403, "the TLS opening names no website")
+    try:
+        return names[0].decode("ascii").lower().rstrip(".")
+    except UnicodeDecodeError:
+        not_tls()
+
+
+def not_tls():
+    raise No(403, "only TLS with a website's name passes to approved websites")
+
+
 def keep_alive(s):
     s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -228,10 +290,11 @@ def pour(a, b):
 
 
 class Door:
-    """[reach] is "internet" or "none". [token] is the owner's sign-in, [key] the session's made-up one."""
+    """[reach] is "internet", "sites" (only [sites]: names, or `*.name` for all below one) or "none". [token] is the owner's sign-in, [key] the session's made-up one."""
 
-    def __init__(self, reach, key, token):
+    def __init__(self, reach, key, token, sites=()):
         self.reach, self.key, self.token = reach, key, token
+        self.sites = set(sites)
         self.context = ssl.create_default_context()
         self.room = threading.Semaphore(CONNECTIONS_MAX)
         self.lock = threading.Lock()
@@ -305,10 +368,20 @@ class Door:
 
     # The web
 
-    def allow(self, host, port, plain=False):
-        """Refuses what the session's reach doesn't hold."""
-        if self.reach != "internet":
+    def is_approved(self, host):
+        parts = host.split(".")
+        return host in self.sites or any("*." + ".".join(parts[i:]) in self.sites for i in range(1, len(parts)))
+
+    def allow(self, host, port, is_plain=False):
+        """Refuses what the session's reach doesn't hold. Approved websites are for TLS alone, on port 443."""
+        if self.reach == "internet":
+            return
+        if self.reach != "sites":
             raise No(403, "this session has no internet, so not %s" % host)
+        if IPV4.match(host) or not self.is_approved(host):
+            raise No(403, "%s isn't one of this session's websites" % host)
+        if is_plain or port != 443:
+            raise No(403, "only https, on port 443, passes to %s" % host)
 
     def connect(self, line, target):
         host, port = split_target(target, 443)
@@ -316,15 +389,30 @@ class Door:
         there = open_public(host, port)
         try:
             line.sock.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            if self.reach == "sites":
+                self.check_opening(line, host)  # before a byte of it goes on
             if line.buf:
                 there.sendall(line.buf)
             back = threading.Thread(target=pour, args=(there, line.sock), daemon=True)
             back.start()
             pour(line.sock, there)
             back.join(600)  # the session said its last: the rest of the answer, and no waiting for ever
+        except No:
+            pass  # the tunnel is open: nothing can be said in it any more, only closed
         finally:
             there.close()
         return False
+
+    def check_opening(self, line, host):
+        line.sock.settimeout(HELLO_WAIT)
+        name = hello_name(line.buf)
+        while name is None:
+            if len(line.buf) > HELLO_MAX or not line.more():
+                not_tls()
+            name = hello_name(line.buf)
+        if name != host:
+            raise No(403, "the TLS opening is for another website than the one asked for")
+        line.sock.settimeout(None)
 
     def plain(self, line, method, target, headers):
         """A plain http request, sent on with only the name it was asked for; one on each line."""
@@ -332,7 +420,7 @@ class Door:
         if "?" in place:
             raise No(400, "not an address it can read")
         host, port = split_target(place, 80)
-        self.allow(host, port, plain=True)
+        self.allow(host, port, is_plain=True)
         n = body_length(headers)
         there = open_public(host, port)
         try:
@@ -452,7 +540,8 @@ def main(address, port):
     while not os.path.exists(os.path.join(IN, "go")):  # the command checks this container first
         time.sleep(0.05)
     told = json.loads(read("door.json"))
-    door = Door(told["reach"], read("key"), read("token") if told["service"] else "")
+    door = Door(told["reach"], read("key"), read("token") if told["service"] else "",
+                told.get("sites", ()))
     server = socket.create_server((address, port), backlog=128)
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     threading.Thread(target=door.run, args=(server,), daemon=True).start()

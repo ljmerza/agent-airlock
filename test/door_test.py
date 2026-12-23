@@ -307,5 +307,96 @@ class Web(DoorCase):
                     door.split_target(place, 443)
 
 
+def opening(*extensions, record=16000):
+    """A TLS opening with these extensions, in records of at most [record] bytes."""
+    more = b"".join(k.to_bytes(2, "big") + len(d).to_bytes(2, "big") + d for k, d in extensions)
+    body = b"\x03\x03" + b"r" * 32 + b"\x00" + b"\x00\x02\x13\x01" + b"\x01\x00" + len(more).to_bytes(2, "big") + more
+    said = b"\x01" + len(body).to_bytes(3, "big") + body
+    return b"".join(b"\x16\x03\x01" + len(said[i:i + record]).to_bytes(2, "big") + said[i:i + record] for i in range(0, len(said), record))
+
+
+def for_name(*names):
+    entries = b"".join(b"\x00" + len(n).to_bytes(2, "big") + n for n in names)
+    return 0, len(entries).to_bytes(2, "big") + entries
+
+
+class Sites(DoorCase):
+    """Only approved websites: the name asked for and the name in the TLS opening, which must agree."""
+    reach = "sites"
+
+    def setUp(self):
+        super().setUp()
+        self.door.sites = {"site.test", "*.wide.test"}
+        for name in ("site.test", "a.wide.test", "a.b.wide.test"):
+            self.places[name, 443] = self.upstream.server_address[1]
+
+    def test_an_approved_site_answers(self):
+        s, head = self.tunnel("Site.test:443")
+        self.assertIn(" 200 ", head)
+        with self.trust.wrap_socket(s, server_hostname="site.test") as t:
+            t.sendall(b"GET /x HTTP/1.1\r\nhost: site.test\r\nconnection: close\r\n\r\n")
+            self.assertIn(b"404", t.recv(1000))
+        for name in ("a.wide.test", "a.b.wide.test"):
+            self.assertIn(" 200 ", self.tunnel(name + ":443")[1])
+
+    def test_any_other_is_refused(self):
+        for place in ("other.test:443", "wide.test:443", "evilsite.test:443", "site.test.evil.test:443", "x.site.test:443", "site.test:22",
+                      "site.test:80", "93.184.216.34:443", "awide.test:443"):
+            self.assertIn(" 403 ", self.tunnel(place)[1], place)
+
+    def through(self, data):
+        """Whether a byte of [data], sent in a tunnel to site.test, got to the site."""
+        got, server = [], socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(server.close)
+        done = threading.Event()
+
+        def run():
+            s, _ = server.accept()
+            with s:
+                s.settimeout(5)
+                try:
+                    got.append(s.recv(100000))
+                except OSError:
+                    pass
+            done.set()
+        self.places["site.test", 443] = server.getsockname()[1]
+        self.serve(run)
+        s, _ = self.tunnel("site.test:443")
+        s.sendall(data)
+        s.shutdown(socket.SHUT_WR)
+        self.assertTrue(done.wait(10))
+        s.close()
+        return got[0]
+
+    def test_the_opening_must_be_for_the_same_name(self):
+        good = opening(for_name(b"site.test"), (43, b"\x02\x03\x04"))
+        self.assertEqual(self.through(good + b"more"), good + b"more")
+        small = opening(for_name(b"SITE.test"), record=20)
+        self.assertEqual(self.through(small), small)
+        for bad in (opening(for_name(b"evil.test")), opening((43, b"\x02\x03\x04")), opening(for_name(b"site.test", b"evil.test")),
+                    opening(for_name(b"site.test"), for_name(b"evil.test")), opening(for_name(b"site.test"), (0xFE0D, b"\x00")),
+                    opening(for_name(b"site.test"), (0xFFCE, b"x")), opening(for_name(b"evil.test"), record=20), opening(for_name(b"site.test\x00.evil.test")),
+                    b"SSH-2.0-x\r\n", b"GET / HTTP/1.1\r\nHost: site.test\r\n\r\n", b"\x16\x03\x01\x00\x00", good[:-5], b"\x17" + good[1:], b"\x16", b""):
+            self.assertEqual(self.through(bad), b"", bad)
+
+    def test_the_real_openings_of_tls_libraries_are_read(self):
+        a, b = socket.socketpair()
+        ctx = ssl.create_default_context()
+        self.serve(lambda: self.assertRaises(OSError, ctx.wrap_socket, a, server_hostname="www.example.com"))
+        data = b.recv(65536)
+        b.close()
+        self.assertEqual(door.hello_name(data), "www.example.com")
+        for i in range(0, len(data) - 1, 7):
+            self.assertIsNone(door.hello_name(data[:i]))
+
+    def test_no_plain_http(self):
+        for line in ("GET http://site.test/a", "GET http://site.test:443/a", "POST http://a.wide.test/a", "GET http://other.test/"):
+            self.assertIn(" 403 ", self.raw((line + " HTTP/1.1\r\nhost: site.test\r\n\r\n").encode()).split("\r\n")[0], line)
+
+    def test_the_service_may_not_go_to_the_web_for_it(self):
+        self.assertEqual(self.ask(dict(ASK, tools=[{"type": "web_search_20250305", "name": "web_search"}]))[0], 403)
+        self.assertEqual(self.ask()[0], 200)
+
+
 if __name__ == "__main__":
     unittest.main()

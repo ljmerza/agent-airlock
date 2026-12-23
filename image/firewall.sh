@@ -10,6 +10,7 @@
 #                          (ISO_HOST_ADDRS) and the public address it is reached at (ISO_PUBLIC_ADDRS) too.
 #                          IPv6 fails closed, and tries at the gateway, a private address, a link-local one and each
 #                          host address must be refused.
+#   firewall.sh sites      the same, and to public addresses only port 443 (the door holds the names).
 #   firewall.sh claude     nothing but Claude's own service: the addresses in ISO_CLAUDE_ADDRS, on port 443. No resolver.
 #                          The same refusals, and tries at a public address must be refused too.
 #   firewall.sh public A,B replaces the public addresses while running.
@@ -40,7 +41,7 @@ if [ "$MODE" = public ]; then
   say "public addresses replaced"
   exit 0
 fi
-case "$MODE" in internet | claude | session) ;; *) die "mode is internet, claude, session or public, not $MODE" ;; esac
+case "$MODE" in internet | sites | claude | session) ;; *) die "mode is internet, sites, claude, session or public, not $MODE" ;; esac
 
 iptables -P INPUT ACCEPT; iptables -P OUTPUT ACCEPT; iptables -P FORWARD ACCEPT
 iptables -F; iptables -X
@@ -168,6 +169,9 @@ iptables -A OUTPUT -p tcp --dport 53 -j REJECT --reject-with icmp-admin-prohibit
 if [ "$MODE" = claude ]; then
   iptables -A OUTPUT -p tcp --dport 443 -m set --match-set "$CLAUDE_SET" dst -j ACCEPT
   iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
+elif [ "$MODE" = sites ]; then
+  iptables -A OUTPUT -p tcp --dport 443 -j ACCEPT
+  iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
 else
   iptables -A OUTPUT -j ACCEPT
 fi
@@ -206,4 +210,4 @@ if [ "$MODE" = claude ]; then
   say "nothing but Claude's service:$(printf ' %s' $(list "$ISO_CLAUDE_ADDRS")); no resolver; IPv6 $v6; gateway $gw refused"
   exit 0
 fi
-say "internet only: resolvers$dns; IPv6 $v6; gateway $gw refused"
+say "$MODE only: resolvers$dns; IPv6 $v6; gateway $gw refused"

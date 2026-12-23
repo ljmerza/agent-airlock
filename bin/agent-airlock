@@ -177,6 +177,85 @@ def cap_in_force(given):
     return given or limit()
 
 
+# ── The websites a session may be given ────────────────────────────────────────────────────────
+
+READY_SITES = {
+    "packages": ("registry.npmjs.org", "pypi.org", "files.pythonhosted.org", "crates.io", "index.crates.io", "static.crates.io",
+                 "proxy.golang.org", "sum.golang.org", "repo.maven.apache.org", "repo1.maven.org",
+                 "archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com"),  # apt, which its https is for too
+    "github": ("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com",
+               "release-assets.githubusercontent.com"),
+}
+SITE = re.compile(r"^(\*\.)?(?=.{3,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def site_words(text):
+    """The names and ready lists in words with commas or spaces between, each looked at."""
+    found = []
+    for w in re.split(r"[\s,]+", text.strip().lower()):
+        w = w.rstrip(".")
+        if w not in READY_SITES and (not SITE.match(w) or (w.startswith("*.") and w.count(".") < 2)):
+            raise Usage("%s isn't a website's name (like github.com, or *.npmjs.org for all below one), nor a ready list (%s)" % (
+                clean(w) or "nothing", ", ".join(READY_SITES)))
+        if w not in found:
+            found.append(w)
+    return found
+
+
+def owner_sites():
+    """The owner's lists: what a session may be given a part of. The ready lists, until the owner says otherwise."""
+    kept = load(state("sites.json"))
+    if isinstance(kept, list) and all(isinstance(w, str) and (w in READY_SITES or SITE.match(w)) for w in kept):
+        return kept
+    if os.path.lexists(state("sites.json")):
+        raise Refused("The list of websites (%s) can't be read." % state("sites.json"))
+    return list(READY_SITES)
+
+
+def names_of(words):
+    return [n for w in words for n in READY_SITES.get(w, (w,))]
+
+
+def holds(own, name):
+    """Whether one of the names (or `*.` names) [own] takes in [name], itself perhaps a `*.` one."""
+    bare = name[2:] if name.startswith("*.") else name
+    return name in own or any(o.startswith("*.") and bare.endswith(o[1:]) for o in own)
+
+
+def approved(words):
+    """[words] when all they name is on the owner's lists; the refusal says how the owner adds the rest."""
+    own = names_of(owner_sites())
+    missing = [w for w in words if not all(holds(own, n) for n in names_of([w]))]
+    if missing:
+        raise Refused("Not on the owner's list of websites: %s. Only the owner can add to it, in a terminal: %s sites add %s" % (
+            ", ".join(missing), SELF, " ".join(shlex.quote(w) for w in missing)))
+    return words
+
+
+def cmd_sites(words):
+    _, rest = parse(words, {})
+    what = rest[0] if rest else "show"
+    if what not in ("show", "add", "remove") or (what == "show") != (len(rest) < 2):
+        raise Usage("sites [show], sites add <name>..., or sites remove <name>...")
+    own = owner_sites()
+    if what != "show":
+        given = site_words(" ".join(rest[1:]))
+        if what == "remove":
+            gone = [w for w in given if w not in own]
+            if gone:
+                raise Refused("Not on the list by that name: %s." % ", ".join(gone))
+            own = [w for w in own if w not in given]
+        else:
+            own += [w for w in given if w not in own]
+        store(state("sites.json"), own)
+    out("Websites a session may be given with --sites (any part of these; with neither --sites nor --no-internet it has the whole internet):")
+    for w in own:
+        out("  %s%s" % (w, ": " + ", ".join(READY_SITES[w]) if w in READY_SITES else ""))
+    if not own:
+        out("  none")
+    return 0
+
+
 def take_max(flags):
     given = [v for k, v in flags if k == "--max"]
     if len(given) > 1 or any(v not in LIMITS for v in given):
@@ -855,8 +934,12 @@ def network_name(ref):
 
 
 def reach_of(r):
-    """What the session of [r] can reach: "internet" or "none" (Claude's service alone)."""
-    return "none" if r.get("network") == "claude" else "internet"
+    """What the session of [r] can reach: "internet", "sites" (r["sites"] alone) or "none" (Claude's service alone)."""
+    return {"claude": "none", "sites": "sites"}.get(r.get("network"), "internet")
+
+
+def reach_words(r):
+    return {"none": "no internet", "sites": "only %s" % ", ".join(r.get("sites") or [])}.get(reach_of(r), "internet only")
 
 
 def is_gone(error):
@@ -1093,6 +1176,8 @@ def run_args(r, facts, hosts, publics, door):
            "ISO_FOLDERS": json.dumps([r["folder"]] + r["reads"]), "ISO_BASE": r["base"], "ISO_END": end,
            "ISO_WARN": int(end - warn_lead(r["minutes"])), "ISO_HARD": end + HARD_GRACE, "ISO_NET": reach_of(r),
            "ISO_HOST_ADDRS": ",".join(hosts), "ISO_PUBLIC_ADDRS": ",".join(publics), "ISO_DOOR": door}
+    if r.get("sites"):
+        env["ISO_SITES"] = ", ".join("%s (%s)" % (w, ", ".join(READY_SITES[w])) if w in READY_SITES else w for w in r["sites"])
     if r.get("clean"):
         env["ISO_CLEAN"] = "1"
     a += env_flags(env)
@@ -1156,7 +1241,7 @@ def open_door(r, facts, hosts, publics, claudes, sign_in=True):
     os.mkdir(os.path.join(d, "door-in"), IN_MODE)
     os.chmod(os.path.join(d, "door-in"), IN_MODE)
     os.mkdir(os.path.join(d, "door-out"), 0o700)
-    store(os.path.join(d, "door-in", "door.json"), {"reach": reach_of(r), "service": sign_in})
+    store(os.path.join(d, "door-in", "door.json"), {"reach": reach_of(r), "service": sign_in, "sites": names_of(r.get("sites") or [])})
     store(os.path.join(d, "door-in", "resolv.conf"),
           b"nameserver 127.0.0.1\n" if claudes else b"nameserver 1.1.1.1\nnameserver 9.9.9.9\n", 0o644)
     args = door_args(r, facts, hosts, publics, claudes, gateway)
@@ -1225,23 +1310,25 @@ def wait_file(path, name, seconds):
     return None
 
 
-def start(folder, reads, minutes, task, most=None, copies_dir=None, shut=False, clean_start=False):
-    """Starts one. [shut]: no internet. [clean_start]: none of the folder's own instructions. With [copies_dir] it works in a copy made there, which goes again if the start fails."""
+def start(folder, reads, minutes, task, most=None, copies_dir=None, shut=False, clean_start=False, sites=None):
+    """Starts one. [shut]: no internet. [sites]: only these websites. [clean_start]: none of the folder's own instructions. With [copies_dir] it works in a copy made there, which goes again if the start fails."""
     made = []
     try:
-        return start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start)
+        return start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites)
     except BaseException:
         for c in made:
             discard_copy(c)
         raise
 
 
-def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start):
+def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_start, sites):
     why = obstacles()
     if why:
         raise Refused(" ".join(why))
     if not task.strip() or len(task.encode()) > 1024 * 1024:
         raise Refused("A session needs a task, of at most 1 MB.")
+    if sites:
+        approved(sites)
     facts = docker_facts()
     hosts = host_addresses()
     claudes = claude_addresses() if shut else []
@@ -1271,6 +1358,8 @@ def start_in(folder, reads, minutes, task, most, copies_dir, made, shut, clean_s
              "endBy": now + minutes * 60000, "base": base, "guards": guards, "image": image_record()["id"], "starting": True}
         if shut:
             r["network"] = "claude"
+        elif sites:
+            r.update(network="sites", sites=approved(sites))
         if clean_start:
             r["clean"] = True
         if made:
@@ -1323,6 +1412,8 @@ def clock(ms, seconds=False):
 def wire(r):
     w = {"ref": r["ref"], "folder": r["folder"], "reads": r["reads"], "network": r.get("network", "internet"),
          "startedTime": r["startedTime"], "endBy": r["endBy"]}
+    if r.get("sites"):
+        w["sites"] = r["sites"]
     if r.get("clean"):
         w["clean"] = True
     if r.get("copy"):
@@ -1333,7 +1424,7 @@ def wire(r):
 def run_line(r):
     return "%s  %s%s, %s%s, stops at %s at the latest" % (
         r["ref"], r["folder"], " (reads %s)" % ", ".join(r["reads"]) if r["reads"] else "",
-        "no internet" if r.get("network") == "claude" else "internet only", ", clean start" if r.get("clean") else "",
+        reach_words(r), ", clean start" if r.get("clean") else "",
         clock(r["endBy"]))
 
 
@@ -1375,7 +1466,7 @@ def stdin_text():
 
 def cmd_run(words):
     flags, rest = parse(words, {"--folder": True, "--read": True, "--minutes": True, "--max": True, "--json": False,
-                                "--copy": False, "--copies-dir": True, "--no-internet": False, "--clean": False})
+                                "--copy": False, "--copies-dir": True, "--no-internet": False, "--sites": True, "--clean": False})
     folders = [v for k, v in flags if k == "--folder"]
     if len(folders) != 1:
         raise Usage("run needs one --folder")
@@ -1388,11 +1479,15 @@ def cmd_run(words):
     dirs = [v for k, v in flags if k == "--copies-dir"]
     if len(dirs) > 1 or (dirs and not (copying and os.path.isabs(dirs[0]))):
         raise Usage("--copies-dir is one absolute path, with --copy")
+    shut = any(k == "--no-internet" for k, _ in flags)
+    sites = [w for k, v in flags if k == "--sites" for w in site_words(v)]
+    if shut and sites:
+        raise Usage("--sites and --no-internet don't go together")
     task = rest[0] if rest else stdin_text()
     r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"],
               int(minutes[0]) if minutes else MINUTES_DEFAULT, task, take_max(flags),
               (dirs[0] if dirs else os.path.join(HOME, "airlock")) if copying else None,
-              any(k == "--no-internet" for k, _ in flags), any(k == "--clean" for k, _ in flags))
+              shut, any(k == "--clean" for k, _ in flags), sites)
     if any(k == "--json" for k, _ in flags):
         out(json.dumps(wire(r)))
     else:
@@ -1822,7 +1917,13 @@ one only when the owner asked for it or agreed to it in this conversation.
    - the owner's rules that matter here.
 
 4. Start it. How many may run at once now: %(max)s. The owner sets it; a start over it is refused.
-   --read adds a read-only folder. Two more choices, yours to make for each start, either or both:
+   --read adds a read-only folder. Two more choices, yours to make for each start: how far it reaches, and
+   whether it starts clean. With neither it has the whole internet.
+   --sites <list> it reaches only these websites (and Claude): names with commas between, or a ready list. Best for most
+                  work that needs packages or a repository. You may name any part of what the owner's lists hold now:
+                  %(sites)s
+                  Anything else is refused: only the owner adds a website (%(self)s sites add <name>), so ask.
+                  Its web search is off, since that would go past the list.
    --no-internet  it reaches nothing but Claude: no web, no downloads, no package installs. For private code, for files
                   you don't trust, and for work that must not look something up. Not for work that must fetch packages:
                   only what the image has (Python, Node, git and the like) and what is in the folder is there.
@@ -1897,11 +1998,11 @@ def cmd_guide(words):
         else:
             out("A start would go now.")
     out("")
-    out(GUIDE % {"self": SELF, "max": cap_in_force(most)})
+    out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none"})
     return 0
 
 
-COMMANDS = {"run": cmd_run, "watch": cmd_watch, "tell": cmd_tell, "stop": cmd_stop, "status": cmd_status,
+COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "stop": cmd_stop, "status": cmd_status,
             "guide": cmd_guide, "setup": cmd_setup, "limit": cmd_limit,
             "copies": cmd_copies}
 
@@ -1910,8 +2011,9 @@ USAGE = """usage: agent-airlock <command>
   status             what is missing, what runs, what ended with work uncommitted
   guide              how to make the git copy, write the task, follow it and take the work back
   run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N]
-      [--no-internet] [--clean] [--json] [--] "<task>"
-                     --no-internet: it reaches nothing but Claude; --clean: none of the project's own instructions;
+      [--no-internet | --sites <list>] [--clean] [--json] [--] "<task>"
+                     --no-internet: it reaches nothing but Claude; --sites: only these websites (github.com,*.npmjs.org, or
+                     the ready lists packages and github), of those `sites` holds; --clean: none of the project's own instructions;
                      the task from stdin if not given; --copy works on a clone it makes, not on <dir>
   copies             the copies --copy made, and what wasn't fetched from each
   copies remove <id> [--force]   refuses to lose commits or changes without --force
@@ -1919,6 +2021,7 @@ USAGE = """usage: agent-airlock <command>
   tell <id> "<message>"  (from stdin if not given)
   stop <id>
   limit [1|3|5|10|unlimited]   how many may run at once
+  sites [show] | sites add <name>... | sites remove <name>...   the websites --sites may name
 `run`, `status` and `guide` take --max <1|3|5|10|unlimited>, which wins over `limit` for that call."""
 
 

@@ -65,7 +65,7 @@ const TOOL_SPECS = {
   start: {
     description:
       'Start an isolated session: a separate Claude Code in a container that can change `folder`, read each `read` folder, ' +
-      'and use the internet (unless `no_internet`), with nobody asking it for permission. Use it ONLY when the owner asked for it or agreed to it in ' +
+      'and use the internet (unless `sites` or `no_internet`), with nobody asking it for permission. Use it ONLY when the owner asked for it or agreed to it in ' +
       'this conversation, or the system prompt says the owner has said yes beforehand. It works on a copy: by default `folder` ' +
       'is your project folder and a clone of its last commit is made for it (read airlock_guide). NEVER have it change the ' +
       'real project folder. `task` is the whole agreement: it cannot see this conversation. The owner\u2019s limit says how many may run at once. Returns its id; then ' +
@@ -83,6 +83,14 @@ const TOOL_SPECS = {
           description:
             'True: it reaches nothing but Claude, so no web, downloads or package installs (false when absent). Choose it for private code, ' +
             'for files you do not trust, and for work that must not look something up; not for work that must fetch packages.',
+        },
+        sites: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'It reaches only these websites, and Claude: names (github.com, *.npmjs.org) or the ready lists "packages" and "github". ' +
+            'Any part of the owner\u2019s lists, which airlock_guide shows; only the owner can add to them. Without this and no_internet it ' +
+            'has the whole internet. Choose it for work that needs only packages or a repository. Not together with no_internet.',
         },
         clean: {
           type: 'boolean',
@@ -269,7 +277,7 @@ function runsActing(command: string): boolean {
   const names = [...new Set([cmd.split('/').pop() ?? cmd, OWN_COMMAND])].map(escapeRe).join('|')
   // A line continued with a backslash is one command to the shell.
   const line = command.replace(/\\\r?\n/g, ' ')
-  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+remove\\b`
+  const settings = `setup\\b|limit\\s+['"]?(?:\\d|unlimited)|copies\\s+remove\\b|sites\\s+(?:add|remove)\\b`
   return new RegExp(
     `(?:^|[\\s;&|()\`'"/])(?:${names})['"]?\\s+(?:run\\b|tell\\b|stop\\b|${settings})`,
   ).test(line)
@@ -885,12 +893,18 @@ export const register: Register = (on, options) => {
     const reads = Array.isArray(e.read) ? e.read.filter((x): x is string => typeof x === 'string') : []
     const minutes = typeof e.minutes === 'number' ? e.minutes : undefined
     if (folder === '' || task.trim() === '') return { deny: 'airlock_start needs a folder and a task.' }
+    // A list that can't be read never comes to more than was asked for: nothing starts.
+    const sites = e.sites === undefined || e.sites === null ? null : Array.isArray(e.sites) ? e.sites : []
+    if (sites !== null && (sites.length === 0 || !sites.every((x) => typeof x === 'string' && x.trim() !== ''))) {
+      return { deny: 'airlock_start: `sites` is a list of website names, at least one. For none at all use no_internet.' }
+    }
     const isCopy =
       e.copy !== false || unaskedStarts.has(typeof e.tool_use_id === 'string' ? e.tool_use_id : '') || (await modeNow($)) === 'always'
     const args = ['run', '--folder', folder, ...reads.flatMap((p) => ['--read', p]), ...maxArgs()]
     if (isCopy) args.push('--copy', ...(copiesFolder === '' ? [] : ['--copies-dir', copiesFolder]))
     if (minutes !== undefined) args.push('--minutes', String(minutes))
     if (e.no_internet === true) args.push('--no-internet')
+    if (sites !== null) args.push('--sites', sites.join(','))
     if (e.clean === true) args.push('--clean')
     args.push('--json')
     // The task goes on stdin, out of the process list.

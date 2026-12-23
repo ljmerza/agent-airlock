@@ -5,7 +5,7 @@
 
 Each request goes to <log> as one JSON line (path, headers, the body's keys, the tools' names and types, the body).
 Words in the newest message of the person make it answer with a tool call, once: SUBAGENT (the Agent tool), RUN <command>
-(Bash), BIG (it says its context is nearly full, so that the next turn compacts). Anything else is answered "ok <n>"."""
+(Bash), FETCH <address> (WebFetch), BIG (it says its context is nearly full, so that the next turn compacts). Anything else is answered "ok <n>"."""
 import http.server
 import json
 import re
@@ -84,6 +84,9 @@ class Service(http.server.BaseHTTPRequestHandler):
             call = ("Agent", {"description": "look", "prompt": "Say hello from the helper.", "subagent_type": "general-purpose"})
         elif not is_result and run and "Bash" in names:
             call = ("Bash", {"command": run.group(1), "description": "run it"})
+        page = re.search(r"FETCH (\S+)", said)
+        if not is_result and page and names:
+            call = ("WebFetch", {"url": page.group(1), "prompt": "What is it?"})
         used = 990000 if "BIG" in said else 1200
         if not body.get("stream"):
             return self.plain(200, json.dumps({

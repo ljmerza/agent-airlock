@@ -31,7 +31,7 @@ started and removed with it.
 |---|---|---|
 | `airlock_guide` | The guide (how to make the git copy, write the task, follow it, take the work back), and whether a start would go now | engine default |
 | `airlock_status` | Whether Agent Airlock is on, and which sessions run | engine default |
-| `airlock_start` | `{ folder, task, minutes?, read?, copy?, no_internet?, clean? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last two](#no-internet-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
+| `airlock_start` | `{ folder, task, minutes?, read?, copy?, sites?, no_internet?, clean? }`: starts one, on a [copy](#copies) unless `copy` is false; [the last three](#how-far-it-reaches-and-a-clean-start) are Claude's to choose. The task goes on stdin, so it stays out of the process list | **asks** (but see always) |
 | `airlock_watch` | `{ id }`: the steps since the last call, and how it ended once it has. Waits 3 s at most | engine default |
 | `airlock_tell` | `{ id, message }`: a message, or the number of a choice while it asks a question | **asks** (but see always) |
 | `airlock_stop` | `{ id }`: ends it and removes its container | **asks** (but see always) |
@@ -44,7 +44,7 @@ own MCP call, a Monitor watch) has no tool-use id, and is denied. If the hook fa
 The guide tells the model to use the tools, never the command's `run`, `tell` or `stop` in a shell. As a
 backstop, a Bash command or a Monitor watch's command is turned into an ask when its text names the mod's command or
 the configured one (its name, or any path ending in it, quoted or not) followed by `run`, `tell` or `stop`,
-or by `setup`, a new `limit` or `copies remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
+or by `setup`, a new `limit`, `sites add` or `remove`, or `copies remove`, lines joined with a backslash included. That is all the matcher sees. It does not catch the command behind a variable
 (`$CMD run`), an alias or a shell function, `eval` or text built at run time, another interpreter that
 builds the command itself, or a script file that runs it, or Docker run by hand. If that hook fails, it asks.
 
@@ -115,10 +115,17 @@ While `can` or `always`, the words go in a system-prompt section (under 80 words
 `tellSessionsAlso` (at most 1000 characters). Nothing is said unless Docker answers, the image is built and a sign-in
 is stored (looked at when the session starts, and each minute). `/airlock context show` prints exactly what is said.
 
-## No internet, and a clean start
+## How far it reaches, and a clean start
 
-Two choices for each start, either or both. Claude makes them (`no_internet` and `clean` of `airlock_start`; the guide says when to
-choose which), or you do: say so when you ask for a session, or use `--no-internet` and `--clean` in a terminal.
+Two choices for each start: how far it reaches (the internet, approved websites, none), and whether it starts clean. Claude makes them
+(`sites`, `no_internet` and `clean` of `airlock_start`; the guide says when to choose which), or you do: say so when you ask for a session,
+or use `--sites`, `--no-internet` and `--clean` in a terminal.
+
+- **Approved websites.** `--sites github.com,*.npmjs.org` (`*.` is all below a name, not the name itself), or the ready lists `packages`
+  (npm, PyPI, crates, Go, Maven and Ubuntu's apt) and `github`. [The door](#the-door) passes only these, only https on port 443, and only when
+  the TLS opening is for the name that was asked for. Claude's own web search is off, since it would go past the list. You keep the lists:
+  `agent-airlock sites` shows them, `sites add <name>` and `sites remove <name>` change them. A start may name any part of what they hold;
+  a name on none of them is refused with words that say how you add it. At first they hold the two ready lists.
 
 - **No internet.** It reaches Claude's service and nothing else: no web pages, downloads or package installs, no name lookups, none
   of your network. Claude's own web search and page reading are off too. For private code, for files you don't trust, and for work
@@ -130,6 +137,10 @@ choose which), or you do: say so when you ask for a session, or use `--no-intern
 Claude's service reach the web for it (web search, page reading, code execution, MCP servers, pictures or documents by web address).
 If the address of Claude's service (looked up on your machine at the start) changes while a session runs, the session loses Claude and
 nothing else opens.
+
+**What a list of websites doesn't stop.** It holds where a session goes, not what it says there: a site that takes uploads takes them from
+a session too. And a site behind a shared front (some large content networks) can be asked, inside the encrypted connection, for another
+site of the same front; the door can't see that. Add names you'd trust with the files the session can read.
 
 ## The door
 
@@ -169,13 +180,14 @@ a session wrote, which needs `jq` and much care in a shell.
 
 ```
 agent-airlock setup [--update] | status | guide | limit [1|3|5|10|unlimited]
-agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--no-internet] [--clean] [--json] "<task>"
+agent-airlock run --folder <dir> [--copy [--copies-dir <dir>]] [--read <dir>]... [--minutes N] [--no-internet | --sites <list>] [--clean] [--json] "<task>"
 agent-airlock watch <id> [--json] | tell <id> "<message>" | stop <id>
 agent-airlock copies | copies remove <id> [--force]
+agent-airlock sites [show] | sites add <name>... | sites remove <name>...
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named
-by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--no-internet`, `--clean` and `copies --json`.
+by the `command` option has to take it too, once `maxSessions` is set, and `--copy`, `--no-internet`, `--sites`, `--clean` and `copies --json`.
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
@@ -196,7 +208,7 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
   entry uses (Claude Code runs as your user id with none), no-new-privileges, read-only root, 8 GB, 1024 processes,
   4 CPUs, no Docker socket. It gives way: other containers get the processor and the disk first. The door is held the same way, with
   512 MB and 2 CPUs and none of your folders. What Docker made is checked before your sign-in goes into the door.
-- **Network:** only [the door](#the-door), and through it the internet (or [no internet](#no-internet-and-a-clean-start)). The door's own firewall refuses private,
+- **Network:** only [the door](#the-door), and through it the internet (or [part of it, or none](#how-far-it-reaches-and-a-clean-start)). The door's own firewall refuses private,
   link-local, gateway and host addresses, the public address your network is reached at, and IPv6; the session's refuses all but the
   door. Each start proves it from inside: from the door, tries at those must be refused; from the session, tries at the internet, your
   machine, the home network and a name must fail and the door must answer, or it doesn't start.

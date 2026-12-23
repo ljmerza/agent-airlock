@@ -29,6 +29,9 @@ NEW_FILES_MAX = 200
 # Said to the agent of what it can reach, so that it doesn't try for long.
 WITH_INTERNET = ("From this container the internet is reached through the proxy named in HTTPS_PROXY and HTTP_PROXY, and no other way: a tool that "
                  "doesn't use it can't connect, and names can't be looked up directly.")
+ONLY_SITES = ("This session reaches only these websites, through the proxy named in HTTPS_PROXY: %s. Any other is refused, and so is web "
+              "search. A tool that doesn't use the proxy can't connect, and names can't be looked up directly. If the work needs another "
+              "website, don't look for a way round: say in your report which, and why.")
 NO_INTERNET = ("This session has no internet: nothing but Claude's own service can be reached, and there are no name lookups. "
                "Web search, downloads and package installs can't work here, so don't try them. Work with what is in the "
                "folder and on this machine, and say in your report what you were missing.")
@@ -130,6 +133,9 @@ def setup_home(folders):
               "projects": {p: dict(trusted) for p in folders}}
     write_new(os.path.join(home, ".claude.json"), json.dumps(config).encode())
     write_new(os.path.join(home, ".gitconfig"), b"[safe]\n\tdirectory = *\n")
+    if os.environ.get("ISO_NET") == "sites":  # asking Claude's site about each page first would be refused
+        os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
+        write_new(os.path.join(home, ".claude", "settings.json"), b'{"skipWebFetchPreflight": true}')
 
 
 def inbox(after):
@@ -194,8 +200,11 @@ def run():
     events = Events(os.path.join(OUT, "events.jsonl"))
     args = ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--dangerously-skip-permissions", "--disallowedTools", "AskUserQuestion"]
-    if os.environ.get("ISO_NET") == "none":  # Claude's service would search and read the web for it: those tools go too
+    reach = os.environ.get("ISO_NET")
+    if reach == "none":  # Claude's service would search and read the web for it: those tools go too
         args += ["WebSearch", "WebFetch", "--append-system-prompt", NO_INTERNET]
+    elif reach == "sites":  # a search is the service's own work; a page is fetched from in here, so the door holds that
+        args += ["WebSearch", "--append-system-prompt", ONLY_SITES % os.environ.get("ISO_SITES", "")]
     else:
         args += ["--append-system-prompt", WITH_INTERNET]
     if os.environ.get("ISO_CLEAN") == "1":  # none of the folder's CLAUDE.md, rules, settings, hooks, skills, agents, MCP servers
