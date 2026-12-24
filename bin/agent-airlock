@@ -853,13 +853,17 @@ FILE_MAX = 64 * 1024 * 1024
 
 
 def walk(root):
-    """([(rel, lstat)], was it cut): links not followed; in .git only hooks, info and modules."""
-    found, todo = [], [""]
+    """([(rel, lstat)], was it cut): links not followed; in .git only hooks, info and modules. A folder of the owner's that nobody
+    may list is given its rights back: git still follows a config in it, so it can't be passed over."""
+    found, todo, cut = [], [""], False
     while todo:
         rel_dir = todo.pop()
         try:
-            names = os.listdir(os.path.join(root, rel_dir))
+            names = list_folder(os.path.join(root, rel_dir))
+        except FileNotFoundError:
+            continue
         except OSError:
+            cut = True
             continue
         for n in names:
             if len(found) >= ENTRIES_MAX:
@@ -875,7 +879,15 @@ def walk(root):
             if rel_dir.split("/")[-1].lower() == ".git" and n.lower() not in ("hooks", "info", "modules"):
                 continue
             todo.append(rel)
-    return found, False
+    return found, cut
+
+
+def list_folder(path):
+    try:
+        return os.listdir(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | 0o700)
+        return os.listdir(path)
 
 
 OF_A_REPOSITORY = re.compile(r"^(config|config\.worktree|commondir|info/attributes|hooks/.+)$", re.I)
@@ -970,7 +982,15 @@ def end_check(folder, snap_dir, quarantine, journal):
         say("set aside %s (%s), now in %s" % (rel, what, to))
         try:
             os.makedirs(os.path.dirname(to), exist_ok=True)
-            shutil.move(os.path.join(folder, rel), to)
+            at = os.path.dirname(os.path.join(folder, rel))
+            mode = stat.S_IMODE(os.lstat(at).st_mode)
+            if mode & 0o300 != 0o300:  # a folder nobody may change: only for this
+                os.chmod(at, mode | 0o700)
+            try:
+                shutil.move(os.path.join(folder, rel), to)
+            finally:
+                if mode & 0o300 != 0o300:
+                    os.chmod(at, mode)
         except (OSError, shutil.Error):
             say("COULD NOT set aside %s: don't use the folder before you've looked at it" % rel)
 
@@ -994,7 +1014,7 @@ def end_check(folder, snap_dir, quarantine, journal):
 
     entries, cut = walk(folder)
     if cut:
-        say("the folder was too big to check whole")
+        say("the folder could not be checked whole: it is too big, or part of it can't be read. Look through it before you use it")
     watched_now = {}
     # A folder the session made into a repository stops being one without its HEAD: the rest in it may be the project's own.
     repos = set(snap.get("repos") or [])

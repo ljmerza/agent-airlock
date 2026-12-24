@@ -1271,6 +1271,33 @@ class RepositoryLike(unittest.TestCase):
         with open(os.path.join(self.folder, "docs/own/config")) as f:
             self.assertEqual(f.read(), "the project's\n", "the project's own file stays")
 
+    def test_a_folder_nobody_may_list_is_looked_into(self):
+        self.m.snapshot(self.folder, os.path.join(self.tmp, "snap"))
+        self.like("docs/shut")
+        self.like("docs/outer/deep")
+        for rel in ("docs/shut", "docs/outer"):
+            os.chmod(os.path.join(self.folder, rel), 0o311)
+        self.ask_git("docs/shut")
+        self.assertTrue(os.path.exists(self.ran), "the trick works where nothing is checked")
+        os.unlink(self.ran)
+        found = "\n".join(self.check())
+        for rel in ("docs/shut", "docs/outer/deep"):
+            self.assertIn("set aside %s/HEAD (new" % rel, found)
+            self.ask_git(rel)
+        self.assertFalse(os.path.exists(self.ran), "git ran nothing of the session's")
+
+    def test_a_folder_nobody_may_change_keeps_nothing_back(self):
+        self.m.snapshot(self.folder, os.path.join(self.tmp, "snap"))
+        self.put("ro/.envrc", "x\n")
+        self.put("zz/.envrc", "x\n")
+        os.chmod(os.path.join(self.folder, "ro"), 0o555)
+        found = "\n".join(self.check())
+        self.assertNotIn("COULD NOT", found)
+        for rel in ("ro/.envrc", "zz/.envrc"):
+            self.assertFalse(os.path.exists(os.path.join(self.folder, rel)))
+            self.assertTrue(os.path.exists(os.path.join(self.tmp, "aside", rel)))
+        self.assertEqual(os.stat(os.path.join(self.folder, "ro")).st_mode & 0o777, 0o555)
+
     def test_one_that_was_there_keeps_its_config(self):
         bare = os.path.join(self.folder, "fixtures", "repo")
         subprocess.run(["git", "init", "-q", "--bare", bare], check=True, env={"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"})
