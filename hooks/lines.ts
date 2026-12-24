@@ -20,6 +20,10 @@ export type Taken = {
   time?: number
   /** For `waiting`: what it waits for, to tell a new wait from the same one replayed (its time differs each time). */
   waitingKey?: string
+  /** For `waiting`: a question that only an answer gets it past. */
+  isQuestion?: boolean
+  /** For `ended`: the command's own word for why. */
+  cause?: string
   /** From a `time` line: when it is stopped at the latest now, after it was given more time. */
   endBy?: number
   /** From `started`: the session's own facts. */
@@ -117,10 +121,10 @@ export function takeLine(raw: string): Taken {
           return `${i + 1}. ${tick}${str(one.caption)}${detail ? ` (${detail})` : ''}`
         })
         more.push('answer with airlock_tell and the number of a choice')
-        return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey }
+        return { line: { kind, clock, text: `it asks: ${str(menu.question)}`, more }, role: 'waiting', waitingKey, isQuestion: true }
       }
       const linger = typeof o.linger === 'number' && o.linger > 0 ? ` (left alone, it ends by itself after ${o.linger} min)` : ''
-      return { line: { kind, clock, text: `${WAITING[waitingFor] ?? waitingFor}${linger}` }, role: 'waiting', waitingKey }
+      return { line: { kind, clock, text: `${WAITING[waitingFor] ?? waitingFor}${linger}` }, role: 'waiting', waitingKey, ...(waitingFor === 'answer' ? { isQuestion: true } : {}) }
     }
     case 'report': {
       const lines = strs(o.lines)
@@ -138,7 +142,7 @@ export function takeLine(raw: string): Taken {
       return { line: { kind, clock, text: str(o.content) }, role: 'reached' }
     case 'ended': {
       const more = copyLines(o.copy)
-      return { line: { kind, clock, text: str(o.why) || str(o.cause), ...(more.length > 0 ? { more } : {}) }, role: 'ended' }
+      return { line: { kind, clock, text: str(o.why) || str(o.cause), ...(more.length > 0 ? { more } : {}) }, role: 'ended', cause: str(o.cause) }
     }
     case 'checks': {
       const found = strs(o.found)

@@ -1,4 +1,5 @@
-// The "always" mode: who turns it on, what stops asking, what is told, and the hook on the Agent tool.
+// The "always" mode: who turns it on, what stops asking, and what is told. What becomes of a call to the Agent tool is
+// in answer.test.ts.
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On, ToolCheckResult } from 'claude-code'
@@ -21,7 +22,7 @@ async function session($: Engine, on: On, o: FakeOptions & { verdict?: Partial<T
   on('tool.check', () => ({ decision: 'ask' as const, ...o.verdict }))
   on('prompt.compose', () => ({ sections: [] }))
   const spawned: string[] = []
-  on('tool.call', { tool: 'Agent' }, (_$, e) => {
+  on('tool.run', { tool: 'Agent' }, (_$, e) => {
     spawned.push(e.prompt)
     return { result: 'the sub-agent ran' as never }
   })
@@ -43,9 +44,10 @@ const prompt = async ($: Engine) =>
   (await $.prompt.compose({ model: 'm', promptModel: 'm', surfaces: ['terminal'], tools: [], outputStyle: null, traits: [] })).sections
     .map((s) => s.text)
     .join('\n')
-const agent = async ($: Engine, text: string, type?: string) =>
-  said(await $.tool.call({ tool: 'Agent', description: 'work', prompt: text, ...(type ? { subagent_type: type } : {}) }))
-const SENT_BACK = 'give this work to an isolated session instead'
+const agent = async ($: Engine, text: string) =>
+  said(await $.tool.run({ tool: 'Agent', tool_use_id: 'toolu_agent', description: 'work', prompt: `${text}\nOutside Airlock: a test` } as never) as never)
+/** What a call that says it needs this machine comes to in "always" mode, where nobody answers. */
+const HELD = 'Not run.'
 
 for (const [name, options] of [['off', OFF], ['can', CAN]] as const) {
   test(`${name}: start, tell and stop all ask, this session’s own too`, options, async ($, on) => {
@@ -57,7 +59,7 @@ for (const [name, options] of [['off', OFF], ['can', CAN]] as const) {
   test(`${name}: a call to the Agent tool goes through`, options, async ($, on) => {
     const { spawned } = await session($, on)
     expect(await agent($, 'refactor it')).toContain('the sub-agent ran')
-    expect(spawned).toEqual(['refactor it'])
+    expect(spawned[0]).toContain('refactor it')
   })
 }
 
@@ -123,7 +125,7 @@ test('/airlock context always typed by the person says first what it means, then
   expect(text.split('\n')[0]).toBe('Always: Claude starts isolated sessions by itself, without asking you, up to 1 at once, and each one uses your plan.')
   expect(await check($, 'airlock_start', { folder: PROJECT })).toBe('allow')
   expect(await prompt($)).toContain('without asking each time')
-  expect(await agent($, 'refactor it')).toContain(SENT_BACK)
+  expect(await agent($, 'refactor it')).toContain(HELD)
 })
 
 test('/airlock context always says what it means even while not ready', CAN, async ($, on) => {
@@ -158,6 +160,8 @@ test('always: what is told says the yes was given, the number, a copy, and what 
   await session($, on)
   const text = await prompt($)
   for (const words of [
+    'A call to the Agent tool that doesn’t only read is answered by an isolated session',
+    'Outside Airlock: <why>',
     'said yes beforehand',
     'work you would hand to a sub-agent, or that can run by itself',
     'without asking each time, up to 3 at once',
@@ -176,33 +180,3 @@ test('the guide says the yes was given only in always mode', ALWAYS, async ($, o
   await slash($, 'context can')
   expect(said(await run($, 'airlock_guide'))).not.toContain('said yes beforehand')
 })
-
-test('always: an Agent call is sent back once; the same one again goes through', ALWAYS, async ($, on) => {
-  const { spawned } = await session($, on)
-  expect(await agent($, 'refactor it')).toContain(SENT_BACK)
-  expect(spawned).toEqual([])
-  expect(await agent($, 'refactor it')).toContain('the sub-agent ran')
-  expect(await agent($, 'something else')).toContain(SENT_BACK)
-  expect(await agent($, 'refactor it', 'my-writer')).toContain(SENT_BACK)
-  expect(spawned).toEqual(['refactor it'])
-})
-
-test('always: agent types that only read go through', ALWAYS, async ($, on) => {
-  const { spawned } = await session($, on)
-  for (const type of ['Explore', 'Plan', 'claude-code-guide']) expect(await agent($, `look ${type}`, type)).toContain('the sub-agent ran')
-  expect(spawned).toHaveLength(3)
-})
-
-for (const [why, o] of [
-  ['not set up', { state: 'off' }],
-  ['Docker is down', { state: 'down' }],
-  ['the limit is reached', { state: 'busy' }],
-  ['the folder has no commit to copy', { hasCommit: false }],
-  ['the hook itself fails', { isGitMissing: true }],
-] as const) {
-  test(`always: when ${why}, the Agent call goes through`, ALWAYS, async ($, on) => {
-    const { spawned } = await session($, on, o)
-    expect(await agent($, 'refactor it')).toContain('the sub-agent ran')
-    expect(spawned).toEqual(['refactor it'])
-  })
-}

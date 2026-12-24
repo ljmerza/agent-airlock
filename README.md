@@ -67,7 +67,7 @@ steps. After a reload of the mod, it carries on from where it was. A toast and a
 followed session waits for you or has ended. They use fixed words, never the agent's. Watching another id doesn't take the pane over until that id's
 `watch` says it started; then the old `watch` is ended.
 
-**`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id>`,
+**`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id or name>`,
 `copies [clean]`, `limit [n]`, `context off|can|always|show` (below).
 `stop`, `copies clean`, `limit <n>` and `context always` run only when the person types them (or sends them through Remote Control);
 the model's way to stop one is `airlock_stop`.
@@ -91,7 +91,8 @@ The option `tellSessions` in `/config`, or `/airlock context off|can|always` for
   would hand to a sub-agent or that can run by itself, to check it and to bring it back (a push or pull request still
   needs your yes). Small things, and what needs the real folder, a sign-in or your local network, it does itself.
 
-**What always means.** Agents start by themselves, up to the limit, and each uses your plan. Start no longer asks, and
+**What always means.** Agents start by themselves, up to the limit, and each uses your plan. Calls to the Agent tool are answered by
+them too (below). Start no longer asks, and
 when the folder to change is the project folder or a [copy](#copies) Airlock made, and every `--read` folder is such
 a copy (any other asks). Nor do tell, more and stop for a session this Claude session started (after `/clear`, a restart or a resume they ask again).
 Any other session still asks. A deny rule still wins, and an ask rule of yours, or a hook's ask, still asks.
@@ -101,18 +102,59 @@ project's too, asks as before, since that would show it your uncommitted and ign
 or by typing `/airlock context always`. The mod doesn't watch your settings files: if Claude may edit them without
 asking, it could set the option.
 
-**The hook on sub-agents.** In always mode, a call to the Agent tool is sent back once with words to use
-`airlock_start` instead. It goes through when the agent type only reads (`Explore`, `Plan`, `claude-code-guide`), when
-an isolated session can't start now (not set up, Docker down, the limit reached, the project folder isn't the top of a
-git repository with a commit), when the same type and task come again, and when the hook itself fails. It is a nudge, not a wall. It can't
-catch:
+**Calls to the Agent tool.** In always mode, a call to the Agent tool that doesn't only read is answered by an isolated
+session: no sub-agent starts and nothing is shown as an error. The session works on a copy, gets the call's own task with
+a few words more (it has a copy, it commits, it never pushes, it can't see your conversation), and stays 1 minute after
+its report. The call's row says how far it is. What comes back is its report, where its work is and how to bring it back.
+The call's `model`, `isolation` and name are not carried over, and neither are the own instructions of the agent type.
 
-- Claude sending the same call a second time, which is all it takes;
-- work started another way: the Workflow tool, a skill or command that forks, a message to an agent already running,
-  or Claude just doing the work itself;
-- what an agent type really does: the three are let through by name, so one of yours with such a name passes, and any
-  other read-only type is sent back once;
-- work in another folder than the project's: only that one is looked at.
+- **Foreground and background.** A background call is answered at once and its report comes later as a message. In a
+  terminal, Claude Code 2.1.357 runs every agent in the background, so that is what you see there. A call is waited for in
+  `claude -p`, inside another agent, and where background tasks are switched off. When calls are made at once, Claude Code
+  draws them as one group with no words of ours on it; a status line says how far each is.
+- **Those that only read go through** as they are. That is told by the tools Claude Code lists for the type: only tools
+  that read, or else one of `Explore`, `Plan`, `claude-code-guide`, `web-fetch` whose list has no editing tool (they may
+  have a shell). Where no list is found, those four names go through.
+- **Work that can't be shut in** (Docker, the real folder, the home network, a sign-in): Claude puts a line
+  `Outside Airlock: <why>` in the task, and you are asked with those words. A yes lets that one call through. Sending the
+  same call again changes nothing.
+- **When no session can start** (not set up, Docker down, no git repository with a commit at the project folder, a deny
+  rule on `airlock_start`), you are asked with the reason. The same when the mod itself fails. Where nobody can be asked,
+  as in `claude -p`, the call isn't let through.
+- **Over the limit** it waits for a place and says so. Esc gives up a call that is waited for, `/airlock stop <name>` a
+  background one (the name is on its row and in `/airlock status`).
+- **It never says it went well when it didn't.** An answer starts with `NOT FINISHED` when the time ran out, its container
+  or Claude Code ended by itself, it was stopped, its turn ended in an error, or it couldn't be followed (then it is
+  stopped). A question it asks that only an answer gets it past stops it, and the question is the answer. What the end check
+  found comes first. A question it merely writes in its report is not told apart from any other report.
+
+**What becomes of the session.** In every case its copy stays, with what was done.
+
+| What happens | The isolated session |
+|---|---|
+| It gives its report | ends by itself a minute later, and the call gets the report |
+| Esc while the call is waited for | stopped |
+| Esc while a background one runs | runs on, as a background agent does; `/airlock stop <id>` ends it |
+| `/airlock stop`, `airlock_stop`, the pane's Stop | stopped; the answer says it did not finish |
+| `/clear`, another session resumed, `/exit` | stopped, and nothing more is said of it |
+| Claude Code is killed or its terminal closes | a small shell of its own beside the session sees it and stops it |
+| A reload of the mod | a background one is followed on; one a call waits for keeps going, as the reload waits for the call |
+| The mod is switched off mid-way | nothing follows it: it ends by itself as any session does, and `agent-airlock status` shows it |
+
+That shell is gone if the machine restarts or it is killed too; the session's own time limit still holds. A kill in the
+few seconds while a session is starting can leave one that only its time limit ends; `/airlock status` shows it.
+
+**What still gets past.** It is not a wall around Claude:
+
+- the agents of the Workflow tool, which never reach the mod;
+- a skill or command that forks, and a message to an agent already running;
+- Claude doing the work itself;
+- what a read-only type does with a shell, and an agent of your project's that describes itself as reading only;
+- another mod's own agents, which are let through;
+- work in another folder than the project's: the session gets a copy of the project.
+
+The person's permission rules on the Agent tool and settings hooks run before the answer. The answer itself starts a
+session without asking: that is the yes "always" stands for.
 
 While `can` or `always`, the words go in a system-prompt section (under 80 words for `can`), followed by your own from
 `tellSessionsAlso` (at most 1000 characters). Nothing is said unless Docker answers, the image is built and a sign-in
@@ -216,7 +258,7 @@ own left out. For looking at pages it builds, or at websites. Its reach is the s
 
 A session ends when you or Claude stop it, when its time is up, or **by itself, 10 minutes after its last word** if it is told nothing
 further. Another number: `--linger <minutes>` in a terminal, the option `lingerMinutes` in the mod; 0 means it stays until it is stopped or its
-time is up. While something it left running goes on (a helper, a command in the background), the 10 minutes don't count, so a server it
+time is up. One that answers an Agent call stays 1 minute, whatever the option says. While something it left running goes on (a helper, a command in the background), the 10 minutes don't count, so a server it
 forgot to end keeps it until its time is up. Ending so is as good as a stop: the work is kept the same way, and `watch` exits with 0 or 10.
 
 `agent-airlock more <id> [minutes]`, `airlock_more`, or the pane's button gives a running session more time: 15 minutes unless said, 240 in

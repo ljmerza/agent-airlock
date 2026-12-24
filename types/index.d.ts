@@ -87,6 +87,26 @@ export type IsoContext = { mode: IsoMode | null; session: string }
 /** The ids one Claude session started (the last 500). */
 export type IsoMine = { session: string; ids: string[] }
 
+/** One call to the Agent tool that an isolated session answers, in "always" mode. */
+export type IsoAnswer = {
+  /** The call's `tool_use_id`. */
+  call: string
+  /** The Claude session it was made in. */
+  session: string
+  /** What the model knows it by: `airlock-` and the end of the call's id. */
+  name: string
+  /** The isolated session's id; null while it waits for a place. */
+  ref: string | null
+  description: string
+  prompt: string
+  isBackground: boolean
+  /** What the call's own row says. */
+  row: string
+  /** Once over and not finished: why, in a few words. */
+  short: string | null
+  isOver: boolean
+}
+
 /** The sessions taken (a few at most) and the one the pane shows. */
 export type IsoState = {
   /** The one followed now; another id becomes it only once its `watch` prints `started`. */
@@ -100,6 +120,7 @@ declare module 'claude-code' {
       sessions: Shaped<IsoState>
       context: Shaped<IsoContext>
       mine: Shaped<IsoMine>
+      answers: Shaped<IsoAnswer[]>
     }
   }
 }

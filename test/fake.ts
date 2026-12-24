@@ -32,6 +32,10 @@ export type Script = {
   reached?: string
   /** The session worked on a copy: its end says so. */
   copyOf?: string
+  /** Its turn is done, nothing more is told it, and it ends by itself. */
+  finished?: boolean
+  /** It waits (see `waiting`) and then ends, as one does that is stopped at its question. */
+  thenEnds?: boolean
 }
 export type FakeOptions = {
   state?: FakeState
@@ -48,6 +52,10 @@ export type FakeOptions = {
   watches?: Script[]
   /** `process.run` of these subcommands never ends before its timeout. */
   hang?: string[]
+  /** `run` is refused though `guide` said a start would go. */
+  runFails?: boolean
+  /** How many times `guide` says the limit is reached before a start would go. */
+  fullFor?: number
   /** Like `hang`, but the run's failure doesn't say it timed out: only the time it took tells. */
   hangQuietly?: string[]
   /** `process.run` of these subcommands fails as an aborted dispatch's does (the person pressed Esc). */
@@ -110,7 +118,7 @@ export function watchOutput(s: Script, now: number): string[] {
     else out.push(JSON.stringify(st))
   }
   const ends = s.exit !== undefined && s.exit !== 1
-  if (s.waiting !== null && !ends) {
+  if (s.waiting !== null && (!ends || s.finished || s.thenEnds)) {
     const w = s.waiting ?? { for: 'message' as const }
     out.push(JSON.stringify({ step: 'waiting', time: now, for: w.for, ...(w.menu ? { menu: w.menu } : {}) }))
     flush()
@@ -118,8 +126,10 @@ export function watchOutput(s: Script, now: number): string[] {
   if (ends) {
     flush()
     const code = s.exit
-    const cause = code === 11 ? 'time_limit' : code === 12 ? 'container_ended' : 'closed'
-    const why = code === 11 ? 'stopped at its time limit' : code === 12 ? 'its container ended' : 'it was closed'
+    const cause = s.finished ? 'finished' : code === 11 ? 'time_limit' : code === 12 ? 'container_ended' : 'closed'
+    const why = s.finished
+      ? 'it finished: nothing more was told it for 1 minute'
+      : code === 11 ? 'stopped at its time limit' : code === 12 ? 'its container ended' : 'it was closed'
     if (s.reached) out.push(JSON.stringify({ step: 'reached', time: T + 6000, content: s.reached, hosts: [] }))
     out.push(JSON.stringify({ step: 'ended', time: T + 6000, cause, why, ...(s.copyOf ? { copy: copyOf(s.copyOf) } : {}) }))
     out.push(JSON.stringify({ step: 'checks', time: T + 6000, found: code === 10 ? ['look at .github/workflows/ci.yml (changed)'] : [], checks: [{}] }))
@@ -131,9 +141,12 @@ export function watchOutput(s: Script, now: number): string[] {
 export function installFake(on: On, o: FakeOptions = {}): Call[] {
   const calls: Call[] = []
   let watched = 0
+  let full = o.fullFor ?? 0
 
   on('process.run', async (_$, e) => {
     calls.push({ argv: e.argv, stdin: e.init?.stdin, timeoutMs: e.init?.timeoutMs })
+    if (e.argv[0] === 'sh') return { value: ok('4242\n') }
+    if (e.argv[0] === 'kill') return { value: ok('') }
     if (e.argv[0] === 'git' && o.isGitMissing) return { deny: 'spawn git ENOENT' }
     if (e.argv[0] === 'git') return { value: o.hasCommit === false ? fail(128, 'fatal: not a git repository\n') : ok('/tmp/project\nabc123\n') }
     if (e.argv[0] !== FAKE) return { deny: `spawn ${e.argv[0]} ENOENT` }
@@ -161,13 +174,18 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
       case 'limit':
         return { value: ok(`Isolated sessions at once: ${o.limit ?? '1'}\n`) }
       case 'guide':
+        if (full > 0) {
+          full -= 1
+          return { value: ok(`A start won’t go now. 1 already runs, and the limit is 1 at a time: ${OTHER}, in ${FOLDER}. Stop one, or wait.\n\nAGENT AIRLOCK\n`) }
+        }
         return {
           value: ok(
-            `${state === 'on' ? 'A start would go now.' : state === 'busy' ? `A start won’t go now. One already runs, and there’s only one at a time: ${ID}, in ${FOLDER}.` : 'A start won’t go now.'}\n\nAGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION\n`,
+            `${state === 'on' ? 'A start would go now.' : state === 'busy' ? `A start won’t go now. One already runs, and there’s only one at a time: ${ID}, in ${FOLDER}.` : 'A start won’t go now. Only the owner can change that:\n- Agent Airlock is off on this machine.'}\n\nAGENT AIRLOCK: HOW TO USE AN ISOLATED SESSION\n`,
           ),
         }
       case 'run': {
         const folder = rest[rest.indexOf('--folder') + 1] ?? ''
+        if (o.runFails) return { value: fail(1, 'fake-cmd: The session’s container didn’t start.\n') }
         if (state === 'off') return { value: fail(1, 'fake-cmd: Agent Airlock is off on this machine. Run fake-cmd setup.\n') }
         if (state === 'command-off') return { value: fail(1, 'fake-cmd: Starting from this command is off.\n') }
         if (state === 'busy') return { value: fail(1, `fake-cmd: One isolated session at a time from this command: ${ID} still runs. Stop it first, or wait for its end.\n`) }
@@ -205,6 +223,14 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
     // In two pieces, the cut inside a line, as a pipe may hand them over.
     const half = Math.floor(text.length / 2)
     const pieces = [text.slice(0, half), text.slice(half)]
+    // One that waits and then ends is held just before its end.
+    const at = s.thenEnds && s.hold ? text.indexOf('{"step":"ended"') : -1
+    if (at >= 0) {
+      yield { stream: 'stdout' as const, text: text.slice(0, at) }
+      await s.hold
+      yield { stream: 'stdout' as const, text: text.slice(at) }
+      return { value: { code: s.exit ?? 0, signal: null } }
+    }
     for (const [i, piece] of pieces.entries()) {
       if (s.abortAfter === i) return { deny: 'The operation was aborted.' }
       yield { stream: 'stdout' as const, text: piece }

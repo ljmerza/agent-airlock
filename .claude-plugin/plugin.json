@@ -26,13 +26,13 @@
     "lingerMinutes": {
       "type": "string",
       "title": "Minutes a finished session stays",
-      "description": "How long a session stays after its last word when it is told nothing further; then it ends by itself. 0: it stays until it is stopped or its time is up. Empty: 10.",
+      "description": "How long a session stays after its last word when it is told nothing further; then it ends by itself. 0: it stays until it is stopped or its time is up. Empty: 10. One that answers an Agent call stays 1.",
       "default": ""
     },
     "tellSessions": {
       "type": "string",
       "title": "Use isolated sessions",
-      "description": "off: sessions are told nothing. can: told they can start one when you ask or agree. always: you say yes beforehand, so Claude starts them without asking, up to the limit, and each uses your plan.",
+      "description": "off: sessions are told nothing. can: told they can start one when you ask or agree. always: you say yes beforehand, so Claude starts them without asking, up to the limit, and each uses your plan; a call to the Agent tool that doesn't only read is answered by one.",
       "options": ["off", "can", "always"],
       "default": "off"
     },

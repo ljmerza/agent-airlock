@@ -60,9 +60,12 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
 12. **The number and always mode, in Claude Code.** In `/config`, see that `maxSessions` offers "not set", 1, 3, 5, 10
     and unlimited. Type `/airlock limit 3`. See: `/config` shows 3, `/airlock status` says `at a time: 3`, the pane
     says "At most 3 at once." Then type `/airlock context always` in a copy of a project and ask for two pieces of
-    work that would go to sub-agents. See: the line about your plan first; an Agent call sent back; isolated sessions
-    start, are told and stopped with no dialog; a session started from a terminal still asks on stop; a deny rule for
-    `mcp__agent-airlock__airlock_start` still refuses. After `/clear`, `/airlock context show` no longer has the
+    work that would go to sub-agents. See: the line about your plan first; each Agent call answered by an isolated
+    session, with no error, its row saying how far it is and its report coming back; isolated sessions start, are told
+    and stopped with no dialog; a session started from a terminal still asks on stop; with a deny rule for
+    `mcp__agent-airlock__airlock_start` an Agent call asks you with that reason. Ask for work that needs Docker: you are
+    asked with Claude's words. Close the terminal while one runs: within a few seconds `$IS status` shows it ended
+    (on a Mac too, where the watchdog runs under `nohup`). After `/clear`, `/airlock context show` no longer has the
     "said yes beforehand" text unless the option is `always`.
 
 13. **A copy.** In a project with a commit and a file you haven't committed:
