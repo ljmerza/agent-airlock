@@ -9,9 +9,10 @@
 //
 // How such a call is answered (hooks/answer.ts has the words): a `tool.run` hook on Agent, so rules, settings hooks and
 // auto mode have had their say first. The session is started and followed by a job on the session-long `$`, so neither
-// Esc nor the call's own time limit can cut it off. A hook may wait 20 minutes on its `$` calls, except while
-// `$.tool.call` runs and, without end, in the body of its own tool: the call waits in `airlock_wait`, which no model is
-// offered.
+// Esc nor the call's own time limit can cut it off. A hook's own time is short (seconds, awaiting a bare promise
+// included). It doesn't run while `$.tool.call` does, nor while a `$` call of the hook's is in flight. So every wait of the
+// Agent hook is a call of `airlock_wait`, which no model is offered, and that waits beside a `sleep` of its own. It is
+// served at `tool.call`: a mod's `tool.run` hooks are left out of a call made from one of them.
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register, Timer } from 'claude-code'
 
@@ -43,6 +44,8 @@ const STOP_TOOL = 'mcp__agent-airlock__airlock_stop'
 const STATUS_TOOL = 'mcp__agent-airlock__airlock_status'
 /** Where a call to the Agent tool waits for its isolated session: the mod's own, offered to no model. */
 const WAIT_TOOL = 'mcp__agent-airlock__airlock_wait'
+/** What `airlock_wait` answers: anything else means it wasn't served, and nothing was waited for. */
+const WAITED = 'Over.'
 /** The minutes an answering session stays after its report: it is then over, and its end check is in the answer. */
 const ANSWER_LINGER = '1'
 /** How often a call that waits for a place looks again. */
@@ -1013,11 +1016,21 @@ async function endJob($: EngineInterface, id: string, job: Job, done: Done, watc
   await $.prompt.submit({ text: `Agent Airlock, on the Agent call \u201c${a.description}\u201d (${a.name}):\n${report}` })
 }
 
+async function waitFor($: EngineInterface, id: string, until: 'launched' | 'done'): Promise<void> {
+  const r = await $.tool.call({ tool: WAIT_TOOL, call: id, until })
+  if (r.deny !== undefined || r.result !== WAITED) throw new Error(r.deny ?? r.text ?? 'airlock_wait did not answer')
+}
+
 async function registerWait($: EngineInterface): Promise<void> {
   waitTool ??= $.tool.register({
     name: 'airlock_wait',
     description: 'Agent Airlock\u2019s own: waits for the isolated session that answers an Agent call.',
-    inputSchema: { type: 'object', properties: { call: { type: 'string' } }, required: ['call'], additionalProperties: false },
+    inputSchema: {
+      type: 'object',
+      properties: { call: { type: 'string' }, until: { type: 'string', enum: ['launched', 'done'] } },
+      required: ['call'],
+      additionalProperties: false,
+    },
     isReadOnly: true,
   })
   await waitTool
@@ -1353,6 +1366,8 @@ export const register: Register = (on, options) => {
     toStart.push(id)
 
     if (isBackground) {
+      await waitFor($, id, 'launched')
+      if (next.signal.aborted) return INTERRUPTED // `giveUp` has it
       const l = await job.launched
       next.signal.removeEventListener('abort', giveUp)
       if (l.kind === 'given-up') return INTERRUPTED
@@ -1377,9 +1392,10 @@ export const register: Register = (on, options) => {
     }
 
     const started = await $.clock.now()
-    const waited = await $.tool.call({ tool: WAIT_TOOL, call: id })
+    await waitFor($, id, 'done').catch((err: unknown) => {
+      if (!next.signal.aborted) throw err
+    })
     if (next.signal.aborted) return INTERRUPTED // `giveUp` has it
-    if (waited.deny !== undefined) throw new Error(waited.deny)
     const done = await job.done
     if (done.kind === 'given-up') return notRun('It was given up while it waited for a place among the isolated sessions.')
     if (done.kind === 'cannot') {
@@ -1420,17 +1436,16 @@ export const register: Register = (on, options) => {
   on('tool.offer', { tool: WAIT_TOOL }, () => ({ isOffered: false }))
 
   // The body of the mod's own tool: it has no time limit.
-  on('tool.run', { tool: WAIT_TOOL }, async ($, raw, next) => {
+  on('tool.call', { tool: WAIT_TOOL }, async ($, raw, next) => {
     const job = jobs.get(String(argsOf(raw).call))
     if (!job) return { deny: 'Nothing waits here: this tool is Agent Airlock\u2019s own.' }
-    let onAbort = () => {}
-    const aborted = new Promise<void>((r) => {
-      onAbort = () => r()
-      next.signal.addEventListener('abort', onAbort)
-    })
-    await Promise.race([job.done, aborted])
-    next.signal.removeEventListener('abort', onAbort)
-    return textResult('Over.')
+    let isOver = false
+    const over = (argsOf(raw).until === 'launched' ? job.launched : job.done).then(() => void (isOver = true))
+    while (!isOver && !next.signal.aborted) {
+      // A `$` call is in flight all the while, so the hook's time doesn't run. A bare await would be cut off.
+      await Promise.race([over, $.process.run(['sleep', '2'], { timeoutMs: 30_000 }).catch(() => $.clock.sleep(1000))])
+    }
+    return textResult(WAITED)
   }).catch(toolFailed)
 
   // The call's row says how far its isolated session is, and how it ended.
