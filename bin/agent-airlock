@@ -2720,7 +2720,7 @@ def cmd_setup(words):
         raise Refused("Run it as your own user, not root.")
     given = {k for k, _ in flags}
     # A browser asked for later: only what is missing is done.
-    if given != {"--browser"} or obstacles():
+    if given != {"--browser"} or obstacles(needs_token=False) or not token():
         said = read_token_input()
         if said:
             store(state("token"), (said + "\n").encode())

@@ -1606,6 +1606,12 @@ class Organisation(Case):
         os.unlink(os.path.join(self.org, "managed-mcp.json"))
         self.refused(self.put("mdm.plist", "x"), "can't hold")
 
+    def test_a_browser_asked_for_later_takes_no_token_again_for_a_rule_that_refuses_starts(self):
+        self.put("managed-settings.json", {"sandbox": {"enabled": True}})
+        builds = len(self.calls("build"))
+        self.cmd("setup", "--browser")
+        self.assertEqual(len(self.calls("build")), builds + 1, "the browser's image alone")
+
     def test_with_none_nothing_is_added(self):
         self.start(self.folder, "x")
         self.assertNotIn("claude-code", json.dumps(self.calls("run")))
