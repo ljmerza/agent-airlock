@@ -1201,6 +1201,24 @@ class Recorded(Case):
         self.cmd("status", FAKE_DOWN="1")
         self.assertNotIn("ended", json.loads(self.read(self.run_dir(self.ref, "run.json"))))
 
+    def test_a_line_that_cannot_be_taken_ends_neither_watch_nor_tell(self):
+        ok = self.events()
+        bad = ["[" * 100000, '["a list"]', '{"t": 1e999}', '{"t": 1%s, "iso": "asked", "content": "far off"}' % ("0" * 30),
+               '{"t": %d, "iso": "asked", "content": "half \\udcff letter"}' % self.T]
+        self.session("\n".join(bad) + "\n" + ok + "\n".join(bad[:2]) + "\n")
+        self.assertIn("Sent.", self.cmd("tell", self.ref, "go on", PYTHONIOENCODING="utf-8:strict").stdout)
+        self.exit(43)
+        r = self.cmd("watch", self.ref, PYTHONIOENCODING="utf-8:strict")
+        self.assertIn("Fix the failing tests.", r.stdout)
+        self.assertIn("nothing found", r.stdout)
+
+    def test_words_past_the_most_that_are_kept_do_not_lose_the_rest(self):
+        self.session(self.events())
+        with open(self.run_dir(self.ref, "out", "events.jsonl"), "ab") as f:
+            f.truncate(111 * 1024 * 1024)
+        self.exit(43)
+        self.assertIn("Fix the failing tests.", self.watch().stdout)
+
     def test_a_planted_link_is_not_read(self):
         self.session(self.events())
         secret = os.path.join(self.env["HOME"], "secret")

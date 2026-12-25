@@ -87,15 +87,16 @@ def ensure_state():
         os.chmod(d, 0o700)
 
 
-def read_plain(path, most):
-    """The bytes of a plain file, never through a link and never waiting on a fifo; None when it isn't one."""
+def read_plain(path, most, first=False):
+    """The bytes of a plain file, never through a link and never waiting on a fifo; None when it isn't one, or is larger than
+    [most] and its [first] ones aren't asked for."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > most:
+        if not stat.S_ISREG(st.st_mode) or (st.st_size > most and not first):
             return None
         with os.fdopen(fd, "rb", closefd=False) as f:
             return f.read(most)
@@ -1263,7 +1264,7 @@ def finish(r, c):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(d, "in", n))
     out = os.path.join(d, "out")
-    events = read_plain(os.path.join(out, "events.jsonl"), 110 * 1024 * 1024)
+    events = read_plain(os.path.join(out, "events.jsonl"), 110 * 1024 * 1024, first=True)  # the session can write it
     store(os.path.join(d, "events.jsonl"), events or b"")
     end = load(os.path.join(out, "end.json"), {}) if code in WAS_ENDED else {}
 
@@ -2184,10 +2185,9 @@ class Watcher:
                 out(("         | " + x).rstrip())
 
     def take(self, line):
-        try:
-            o = json.loads(line)
-            ms = int(o["t"])
-        except (ValueError, KeyError, TypeError):
+        o = json.loads(line)
+        ms = int(o["t"])
+        if not 0 <= ms < 10 ** 13:  # no time a clock can say
             return
         iso, ev = o.get("iso"), o.get("ev")
         if iso == "asked":
@@ -2250,7 +2250,9 @@ class Watcher:
                 if len(self.buf) > 8 * 1024 * 1024:
                     self.buf = b""
                 for line in lines:
-                    self.take(line)
+                    # The session can write this file: a line that can't be taken is passed over, never the end of the rest.
+                    with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+                        self.take(line)
 
 
 def refresh_public(r, last):
@@ -2336,12 +2338,12 @@ def turn_is_open(ref):
     for line in reversed(data.splitlines()[-200:]):
         try:
             o = json.loads(line)
-        except ValueError:
+            if o.get("iso") == "asked":
+                return True
+            if (o.get("ev") or {}).get("type") == "result":
+                return False
+        except (ValueError, AttributeError, RecursionError):
             continue
-        if o.get("iso") == "asked":
-            return True
-        if (o.get("ev") or {}).get("type") == "result":
-            return False
     return True
 
 
