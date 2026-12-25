@@ -1314,6 +1314,42 @@ class RepositoryLike(unittest.TestCase):
             self.assertEqual(f.read(), config)
 
 
+class EndCheck(unittest.TestCase):
+    """What a session could leave so that the end check fails, or passes something over."""
+
+    setUp, put, like, ask_git, check = (RepositoryLike.setUp, RepositoryLike.put, RepositoryLike.like,
+                                        RepositoryLike.ask_git, RepositoryLike.check)
+
+    def snap(self):
+        self.m.snapshot(self.folder, os.path.join(self.tmp, "snap"))
+
+    def gone(self, rel):
+        self.assertFalse(os.path.lexists(os.path.join(self.folder, rel)), rel)
+
+    def test_a_thing_that_fails_does_not_end_the_rest(self):
+        self.snap()
+        # A chain of links too long to be followed, among what is looked at.
+        os.symlink("docs", os.path.join(self.folder, "l0"))
+        for i in range(1, 1500):
+            os.symlink("l%d" % (i - 1), os.path.join(self.folder, "l%d" % i))
+        self.put(".envrc", "x\n")
+        self.put("zz/.mcp.json", "{}")
+        found = "\n".join(self.check())
+        self.gone(".envrc")
+        self.gone("zz/.mcp.json")
+        self.assertIn("(it couldn't be checked)", found)
+
+    def test_a_note_of_the_check_that_cannot_be_written_stops_nothing(self):
+        self.snap()
+        self.put(".envrc", "x\n")
+        self.put("zz/.mcp.json", "{}")
+        os.mkdir(os.path.join(self.tmp, "journal"))  # as a full disk: the note can't be written
+        found = "\n".join(self.check())
+        self.gone(".envrc")
+        self.gone("zz/.mcp.json")
+        self.assertIn("set aside zz/.mcp.json (new)", found)
+
+
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""
 

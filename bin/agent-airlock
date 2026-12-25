@@ -114,10 +114,15 @@ def load(path, default=None):
 
 def store(path, data, mode=0o600):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".new-")
-    os.fchmod(fd, mode)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data if isinstance(data, bytes) else json.dumps(data).encode())
-    os.replace(tmp, path)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data if isinstance(data, bytes) else json.dumps(data).encode())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 @contextlib.contextmanager
@@ -971,7 +976,8 @@ def end_check(folder, snap_dir, quarantine, journal):
     def say(text):
         if text not in found:
             found.append(text)
-            store(journal, found)  # before acting, so a check cut short still says what it moved
+            with contextlib.suppress(OSError):  # a full disk mustn't stop the moving
+                store(journal, found)  # before acting, so a check cut short still says what it moved
 
     def aside(rel, what):
         to = os.path.join(quarantine, rel)
@@ -1044,7 +1050,7 @@ def end_check(folder, snap_dir, quarantine, journal):
                     put_back(rel)
             elif not stat.S_ISDIR(st.st_mode) and any(r.search(rel) for r in WATCHED):
                 watched_now[rel] = mark_of(path, st)
-        except OSError:
+        except Exception:  # whatever one thing does, the rest is looked at all the same
             say("look at %s (it couldn't be checked)" % rel)
     for rel, was in snap["files"].items():
         path = os.path.join(folder, rel)
@@ -1054,7 +1060,7 @@ def end_check(folder, snap_dir, quarantine, journal):
             if not any(rel in f for f in found):
                 say("put back %s (the session removed it)" % rel)
             put_back(rel)
-        except OSError:
+        except Exception:
             say("COULD NOT put back the original %s" % rel)
     for rel, h in watched_now.items():
         if snap["watched"].get(rel) != h:
