@@ -242,6 +242,20 @@ def approved(words):
     return words
 
 
+def leading_home(words):
+    """Refuses a name that is at an address the door won't go to, so that no start says it reaches what it can't. The door
+    looks again at each connection; a name that can't be looked up now is left to it."""
+    for name in words:
+        if name in READY_SITES or name.startswith("*."):
+            continue
+        try:
+            found = [a[4][0] for a in socket.getaddrinfo(name, 443, socket.AF_INET, socket.SOCK_STREAM)]
+        except (OSError, UnicodeError):
+            continue
+        if any(not ipaddress.ip_address(a).is_global for a in found):
+            raise Refused("%s leads to an address that isn't public, and a session reaches no such place." % name)
+
+
 def cmd_sites(words):
     _, rest = parse(words, {})
     what = rest[0] if rest else "show"
@@ -1793,6 +1807,7 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
         raise Refused("A session needs a task, of at most 1 MB.")
     if sites:
         approved(sites)
+        leading_home(sites)
     org = org_rules()
     facts = docker_facts()
     hosts = host_addresses()

@@ -351,6 +351,13 @@ class Sites(Case):
         self.assertEqual(self.calls("create"), [])
         self.start(folder, "x", "--sites", "a.example.com,*.b.example.com,pypi.org")
 
+    def test_a_name_that_leads_home_is_refused_at_the_start(self):
+        self.setup_done()
+        self.cmd("sites", "add", "nas.example.com")
+        r = self.cmd("run", "--folder", self.copy(), "--sites", "github,nas.example.com", stdin="x", code=1, FAKE_HOME_NAME="nas.example.com")
+        self.assertIn("nas.example.com leads to an address that isn't public", r.stderr)
+        self.assertEqual(self.calls("create"), [])
+
     def test_words_for_sites(self):
         self.setup_done()
         folder = self.copy()

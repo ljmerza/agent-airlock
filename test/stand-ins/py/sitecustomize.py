@@ -9,6 +9,8 @@ sys.airlock_managed = (_managed, [_managed + "/mdm.plist"])
 
 
 def getaddrinfo(host, port, *_, **__):
+    if host == os.environ.get("FAKE_HOME_NAME"):  # a public name that leads into the home network
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.1", port))]
     found = [a for a in os.environ.get("FAKE_CLAUDE_ADDRS", "160.79.104.10").split(",") if a]
     if host != "api.anthropic.com" or not found:
         raise socket.gaierror(-2, "Name or service not known")
