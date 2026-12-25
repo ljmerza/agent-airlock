@@ -1473,6 +1473,26 @@ class EndCheck(unittest.TestCase):
             self.assertEqual(f.read(), "[core]\n")
 
 
+class OneOfSeveral(Case):
+    def test_one_that_cannot_be_finished_off_holds_up_no_other(self):
+        self.setup_done()
+        self.cmd("limit", "3")
+        refs = [self.start(self.copy("c%d" % n))["ref"] for n in (1, 2)]
+        refs = sorted(refs, key=lambda x: json.loads(self.read(self.run_dir(x, "run.json")))["startedTime"])
+        for f in glob.glob(os.path.join(self.tmp, "docker", "c-*.json")):
+            c = json.loads(self.read(f))
+            c["exit"] = 41
+            with open(f, "w") as h:
+                json.dump(c, h)
+        stuck = {"FAKE_STUCK": "agent-airlock-" + refs[0].replace("-", "")[:20]}
+        r = self.cmd("status", **stuck)
+        self.assertIn("device or resource busy", r.stdout)
+        self.assertIn(refs[0], r.stdout)
+        self.assertIn("running 1", r.stdout)
+        self.assertIn("ended", json.loads(self.read(self.run_dir(refs[1], "run.json"))), "the other one is checked and over")
+        self.start(self.copy("c3"), **stuck)
+
+
 class Names(Case):
     """Names a session gave: none of them breaks what is printed, and a person can tell which one is meant."""
 

@@ -1359,12 +1359,18 @@ def kept_words(k):
     return words
 
 
-def places():
-    """The runs that hold a place now, after finishing off the ended ones."""
+def places(troubles=None):
+    """The runs that hold a place now, after finishing off the ended ones. One that can't be dealt with keeps its place and
+    holds up no other; why goes into [troubles]."""
     out = []
     for r in all_runs():
         if not r.get("ended"):
-            r = settle(r["ref"])
+            try:
+                r = settle(r["ref"])
+            except Exception as e:
+                if troubles is not None:
+                    troubles.append((r["ref"], clean(e)))
+                r = load_run(r["ref"])
             if r and not r.get("ended"):
                 out.append(r)
     return out
@@ -2453,19 +2459,15 @@ def cmd_status(words):
     only(rest, 0)
     most = take_max(flags)
     why = obstacles()
-    running, trouble = [], None
-    try:
-        running = places()
-    except Refused as e:
-        trouble = str(e)
-        running = [r for r in all_runs() if not r.get("ended")]
+    troubles = []
+    running = places(troubles)
     image = image_record()
     out("Agent Airlock: %s; image %s; token %s; running %d" % (
         "off" if why else "on", "built" if image else "not built", "stored" if token() else "not stored", len(running)))
     out("Starting from this command: %s; at a time: %s%s" % (
         "off" if why else "on", cap_in_force(most),
         " (the mod's maxSessions; a start from a terminal goes by `limit`: %s)" % limit() if most else ""))
-    for w in why + ([trouble] if trouble else []):
+    for w in why + ["%s: %s" % t for t in troubles]:
         out("- %s" % w)
     for r in running:
         out("  " + run_line(r))

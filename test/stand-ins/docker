@@ -82,6 +82,9 @@ if os.environ.get("FAKE_DOWN"):
     sys.exit(1)
 
 what = args[0]
+if os.environ.get("FAKE_STUCK") and what in ("rm", "inspect") and os.environ["FAKE_STUCK"] in args[-1]:  # one that Docker can't deal with
+    sys.stderr.write("Error response from daemon: driver failed: device or resource busy\n")
+    sys.exit(1)
 if what == "version":
     print("27.0")
 elif what == "info":
