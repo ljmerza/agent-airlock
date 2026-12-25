@@ -949,9 +949,12 @@ def mark_of(path, st):
     if st.st_size > FILE_MAX:
         return "big:%d:%d" % (st.st_size, st.st_mtime_ns)
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
+    try:
+        with open(path, "rb") as f:
+            for block in iter(lambda: f.read(1 << 20), b""):
+                h.update(block)
+    except PermissionError:  # it was readable at the start: so it isn't as it was, and is moved, which needs no reading
+        return "unreadable"
     return "%o:%s" % (stat.S_IMODE(st.st_mode), h.hexdigest())
 
 
@@ -1005,6 +1008,10 @@ def end_check(folder, snap_dir, quarantine, journal):
         while os.path.lexists(to):
             n += 1
             to = os.path.join(quarantine, "%s.%d" % (rel, n))
+        if len(os.fsencode(to)) > 4000 or len(os.fsencode(os.path.basename(to))) > 255:  # too long to be a path there
+            n = 1
+            while os.path.lexists(to := os.path.join(quarantine, "_long", str(n))):
+                n += 1
         say("set aside %s (%s), now in %s" % (rel, what, to))
         try:
             os.makedirs(os.path.dirname(to), exist_ok=True)

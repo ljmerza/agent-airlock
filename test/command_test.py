@@ -1411,6 +1411,29 @@ class EndCheck(unittest.TestCase):
         self.m.all_runs = lambda: [{"folder": self.folder, "ended": {"found": found.split("\n")}}]
         self.assertTrue(self.m.unchecked(self.folder), "git isn't run there")
 
+    def test_a_changed_file_nobody_may_read_is_set_aside(self):
+        self.put(".claude/settings.json", "{}")
+        self.snap()
+        self.put(".claude/settings.json", '{"hooks": 1}')
+        os.chmod(os.path.join(self.folder, ".claude/settings.json"), 0)
+        found = "\n".join(self.check())
+        self.assertNotIn("COULD NOT", found)
+        self.assertIn("set aside .claude/settings.json (changed)", found)
+        with open(os.path.join(self.folder, ".claude/settings.json")) as f:
+            self.assertEqual(f.read(), "{}")
+
+    def test_what_cannot_be_moved_to_its_place_aside_is_moved_to_a_short_one(self):
+        self.snap()
+        rel = "/".join(["d" * 200] * 19)
+        rel += "/" + "e" * (4070 - len(self.folder) - len(rel))
+        self.put(rel + "/.envrc", "x\n")
+        self.m.end_check(self.folder, os.path.join(self.tmp, "snap"), os.path.join(self.tmp, "a" * 100), os.path.join(self.tmp, "journal"))
+        self.gone(rel + "/.envrc")
+        with open(os.path.join(self.tmp, "journal")) as f:
+            found = json.load(f)
+        self.assertNotIn("COULD NOT", "\n".join(found))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "a" * 100, "_long", "1")))
+
 
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""
