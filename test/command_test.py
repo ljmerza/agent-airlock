@@ -154,6 +154,13 @@ class Setup(Case):
         r = self.cmd("run", "--folder", self.copy(), stdin="x", code=1, FAKE_DOWN="1")
         self.assertIn("Docker isn't answering", r.stderr)
 
+    def test_an_image_docker_does_not_answer_about_is_not_said_to_be_gone(self):
+        self.setup_done()
+        said = self.cmd("status", FAKE_IMAGE="silent").stdout
+        self.assertIn("Docker isn't answering: Error response from daemon: context deadline exceeded", said)
+        self.assertNotIn("The image", said)
+        self.assertIn("The image is gone from Docker", self.cmd("status", FAKE_IMAGE="gone").stdout)
+
     def test_guide_is_its_own_and_says_whether_a_start_would_go(self):
         r = self.cmd("guide")
         self.assertIn("A start won't go now", r.stdout)

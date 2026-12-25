@@ -1413,16 +1413,25 @@ def obstacles(needs_token=True, browser=False):
     code, _, err = docker("version", "--format", "{{.Server.Version}}", timeout=4)
     if code != 0:
         why.append("Docker isn't answering: %s" % last_line(err))
+    def is_missing(made):
+        """Gone only when Docker says so: one that is silent about it isn't taken for gone."""
+        answer, _, error = docker("image", "inspect", "-f", "{{.Id}}", made["id"], timeout=4)
+        if answer == 0:
+            return False
+        if re.search(r"no such (image|object)", error, re.I):
+            return True
+        why.append("Docker isn't answering: %s" % last_line(error))
+        return False
     image = image_record()
     if not image or image.get("recipe") != recipe():
         why.append("The image %s. In a terminal: %s setup" % ("is out of date" if image else "isn't built", SELF))
-    elif code == 0 and docker("image", "inspect", "-f", "{{.Id}}", image["id"], timeout=4)[0] != 0:
+    elif code == 0 and is_missing(image):
         why.append("The image is gone from Docker. In a terminal: %s setup" % SELF)
     if browser:
         have = image_record("browser")
         if not have or have.get("recipe") != browser_recipe():
             why.append("The image with a browser %s. In a terminal: %s setup --browser" % ("is out of date" if have else "isn't built", SELF))
-        elif code == 0 and docker("image", "inspect", "-f", "{{.Id}}", have["id"], timeout=4)[0] != 0:
+        elif code == 0 and is_missing(have):
             why.append("The image with a browser is gone from Docker. In a terminal: %s setup --browser" % SELF)
     if needs_token and not token():
         why.append("No sign-in token is stored. In a terminal: %s setup" % SELF)

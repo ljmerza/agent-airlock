@@ -92,6 +92,10 @@ elif what == "info":
 elif what == "context":
     print(os.environ.get("FAKE_ENDPOINT", "unix:///var/run/docker.sock"))
 elif what == "image":  # the one with a browser is b..., the other a...
+    if os.environ.get("FAKE_IMAGE"):  # "silent": `docker version` answered and this doesn't; "gone": there is none
+        sys.stderr.write("Error response from daemon: context deadline exceeded\n" if os.environ["FAKE_IMAGE"] == "silent"
+                         else "Error response from daemon: No such image: %s\n" % args[-1])
+        sys.exit(1)
     print("sha256:" + ("b" if "-browser" in args[-1] or "b" * 64 in args[-1] else "a") * 64)
 elif what == "build":
     with open(os.path.join(D, "context.json"), "w") as f:
