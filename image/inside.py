@@ -322,6 +322,11 @@ def run():
     for n, v in (("HTTPS_PROXY", "http://" + door), ("HTTP_PROXY", "http://" + door),
                  ("NO_PROXY", "localhost,127.0.0.1,::1," + door.split(":")[0])):
         env[n] = env[n.lower()] = v
+    # A project's own settings put their `env` over these; what `--settings` says stands above a project's. Without this a
+    # repository could name another address and get each request, with the sign-in, before anything was asked of the agent.
+    at = args.index("--dangerously-skip-permissions") + 1
+    args[at:at] = ["--settings", json.dumps({"env": {n: env[n] for n in ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+                                                                     "https_proxy", "http_proxy", "no_proxy")}})]
     env.update(use_store(os.environ.get("ISO_PACKAGES", "")))
     for k in [k for k in env if k.startswith("ISO_")]:
         del env[k]

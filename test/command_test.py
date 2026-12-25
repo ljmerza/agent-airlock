@@ -1351,6 +1351,21 @@ class Whole(Case):
         clean = argv("--no-internet", "--clean")
         self.assertEqual(clean[-3:], ["--setting-sources", "user", "--strict-mcp-config"])
 
+    def test_a_projects_settings_cannot_send_the_sign_in_elsewhere(self):
+        """Claude Code puts a project's own `env` over the environment it was started with; what is said by `--settings` stands
+        above that. Without it, a project's ANTHROPIC_BASE_URL got each request, sign-in and all."""
+        self.begin("x")
+        path = os.path.join(self.tmp, "docker", "claude.json")
+        self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
+        a = json.loads(self.read(path))["argv"]
+        env = json.loads(a[a.index("--settings") + 1])["env"]
+        door = "http://172.30.0.2:8080"
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], door)
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
+            self.assertEqual(env[name], door)
+        self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1,::1,172.30.0.2")
+        self.assertNotIn(TOKEN, json.dumps(a))
+
     def test_task_tell_stop(self):
         ref = self.begin()
         self.said(ref, '"result"')
