@@ -1611,6 +1611,18 @@ class Organisation(Case):
         self.assertNotIn("claude-code", json.dumps(self.calls("run")))
 
 
+class WhatIsKept(Case):
+    def test_commits_work_where_the_owner_has_no_name_for_git(self):
+        self.setup_done()
+        folder = self.copy()
+        for key in ("user.name", "user.email"):
+            self.git(folder, "config", "--unset", key)
+        ref = self.start(folder, "WORK", FAKE_AGENT="1")["ref"]
+        self.said(ref, '"result"')
+        self.cmd("stop", ref)
+        self.assertEqual(self.git(folder, "log", "-1", "--format=%s by %an <%ae>"), "feat: done by Agent Airlock <airlock@iso.invalid>")
+
+
 class Watchdog(Case):
     """The small shell the mod puts beside a session that answers a call (hooks/register.tsx), run as it is."""
 

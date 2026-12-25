@@ -135,7 +135,8 @@ def setup_home(folders):
     config = {"hasCompletedOnboarding": True, "autoUpdates": False, "bypassPermissionsModeAccepted": True,
               "projects": {p: dict(trusted) for p in folders}}
     write_new(os.path.join(home, ".claude.json"), json.dumps(config).encode())
-    write_new(os.path.join(home, ".gitconfig"), b"[safe]\n\tdirectory = *\n")
+    # The name and address are for an owner who has none: the folder's own config, which a copy gets theirs into, stands above.
+    write_new(os.path.join(home, ".gitconfig"), b"[safe]\n\tdirectory = *\n[user]\n\tname = Agent Airlock\n\temail = airlock@iso.invalid\n")
     if os.environ.get("ISO_NET") == "sites":  # asking Claude's site about each page first would be refused
         os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
         write_new(os.path.join(home, ".claude", "settings.json"), b'{"skipWebFetchPreflight": true}')
