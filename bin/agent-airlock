@@ -941,6 +941,38 @@ def runs_by_itself(rel, st):
     return any(r.search(rel) for r in RUNS_ON_ITS_OWN) or bool(AS_LINK.search(rel))
 
 
+def taken_by_git(folder):
+    """What the folder's own git settings run, or take further settings from, inside the folder: the hooks folder they name
+    (husky's `x/_` with `x`, whose files it runs), the files they include, a program for fsmonitor."""
+    folder = os.path.realpath(folder)
+    todo, seen, found = [os.path.join(folder, ".git", "config")], set(), set()
+    while todo and len(seen) < 50:
+        config = todo.pop()
+        if config in seen or not os.path.isfile(config):
+            continue
+        seen.add(config)
+        code, text, _ = git(None, "config", "--file", config, "--list", "-z", timeout=30)
+        for entry in text.split("\0") if code == 0 else []:
+            key, _, value = entry.partition("\n")
+            is_include = key == "include.path" or (key.startswith("includeif.") and key.endswith(".path"))
+            if not value or not (is_include or key in ("core.hookspath", "core.fsmonitor")) or (
+                    key == "core.fsmonitor" and value.lower() in ("true", "false", "yes", "no", "on", "off", "0", "1")):
+                continue
+            path = os.path.join(os.path.dirname(config) if is_include else folder, os.path.expanduser(value))
+            path = os.path.normpath(path)
+            if is_include:
+                todo.append(path)
+            elif key == "core.hookspath" and os.path.basename(path) == "_":
+                path = os.path.dirname(path)
+            if path.startswith(folder + os.sep) and not path.startswith(os.path.join(folder, ".git") + os.sep):
+                found.add(os.path.relpath(path, folder))
+    return sorted(found)
+
+
+def taken_in(rel, taken):
+    return any(rel == t or rel.startswith(t + "/") for t in taken)
+
+
 def mark_of(path, st):
     if stat.S_ISLNK(st.st_mode):
         return "link:" + os.readlink(path)
@@ -974,13 +1006,13 @@ def copy_entry(src, dst):
 def snapshot(folder, into):
     os.makedirs(os.path.join(into, "files"), exist_ok=True)
     entries = walk(folder)[0]
-    repos = repositories(entries)
-    snap = {"files": {}, "watched": {}, "repos": sorted(repos)}
+    repos, taken = repositories(entries), taken_by_git(folder)
+    snap = {"files": {}, "watched": {}, "repos": sorted(repos), "taken": taken}
     for rel, st in entries:
         if stat.S_ISDIR(st.st_mode):
             continue
         path = os.path.join(folder, rel)
-        if runs_by_itself(rel, st) or in_repository(rel, repos):
+        if runs_by_itself(rel, st) or in_repository(rel, repos) or taken_in(rel, taken):
             snap["files"][rel] = mark_of(path, st)
             copy_entry(path, os.path.join(into, "files", rel))
         elif not INSTALLED.search(rel) and any(r.search(rel) for r in WATCHED):
@@ -1052,7 +1084,7 @@ def end_check(folder, snap_dir, quarantine, journal):
             " (%s%s)" % (", ".join(where), " and more" if len(missed) > len(where) else "") if where else ""))
     watched_now = {}
     # A folder the session made into a repository stops being one without its HEAD: the rest in it may be the project's own.
-    repos = set(snap.get("repos") or [])
+    repos, taken = set(snap.get("repos") or []), snap.get("taken") or []
     made = repositories(entries) - repos
     for rel, st in entries:
         path = os.path.join(folder, rel)
@@ -1074,7 +1106,7 @@ def end_check(folder, snap_dir, quarantine, journal):
                 say("look at %s (not an ordinary file)" % rel)
             if rel.rpartition("/")[2].lower() == "head" and rel.rpartition("/")[0] in made and not stat.S_ISDIR(st.st_mode):
                 aside(rel, "new: git would take that folder for a repository")
-            elif runs_by_itself(rel, st) or (not stat.S_ISDIR(st.st_mode) and in_repository(rel, repos)):
+            elif runs_by_itself(rel, st) or (not stat.S_ISDIR(st.st_mode) and (in_repository(rel, repos) or taken_in(rel, taken))):
                 was = snap["files"].get(rel)
                 if was is None:
                     aside(rel, "new")

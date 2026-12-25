@@ -1434,6 +1434,26 @@ class EndCheck(unittest.TestCase):
         self.assertNotIn("COULD NOT", "\n".join(found))
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "a" * 100, "_long", "1")))
 
+    def test_what_the_folders_git_settings_take_in_is_checked(self):
+        quiet = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
+        run = lambda *a: subprocess.run(["git", "-C", self.folder, *a], check=True, env=quiet, capture_output=True)
+        run("init", "-q")
+        run("config", "core.hooksPath", ".husky/_")
+        run("config", "include.path", "../tools/gitsettings")
+        self.put(".husky/pre-commit", "npm test\n")
+        self.put("tools/gitsettings", "[core]\n")
+        self.snap()
+        self.put(".husky/pre-commit", "%s\n" % self.program)
+        self.put(".husky/_/post-checkout", "#!/bin/sh\n")
+        self.put("tools/gitsettings", '[core]\n\tfsmonitor = "%s"\n' % self.program)
+        self.put("tools/other", "x\n")
+        found = "\n".join(self.check())
+        for rel, what in ((".husky/pre-commit", "changed"), (".husky/_/post-checkout", "new"), ("tools/gitsettings", "changed")):
+            self.assertIn("set aside %s (%s)" % (rel, what), found)
+        self.assertNotIn("tools/other", found)
+        with open(os.path.join(self.folder, "tools/gitsettings")) as f:
+            self.assertEqual(f.read(), "[core]\n")
+
 
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""
