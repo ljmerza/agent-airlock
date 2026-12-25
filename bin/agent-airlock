@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.request
 import uuid
 
@@ -271,9 +272,27 @@ def take_max(flags):
     return given[0] if given else None
 
 
+# Letters that take no room, or look like a space: with them two names look like one.
+UNSEEN = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")
+
+
+def show_name(name):
+    """A name a session gave, so that a person can tell which one is meant: a byte that isn't UTF-8, a letter nobody sees,
+    a line break and the like stand there as their numbers."""
+    def one(c):
+        n = ord(c)
+        if 0xDC80 <= n <= 0xDCFF:
+            return "<byte %02X>" % (n - 0xDC00)
+        kind = unicodedata.category(c)
+        if kind[0] == "C" or kind in ("Zl", "Zp") or (kind == "Zs" and c != " ") or UNSEEN.match(c):
+            return "<U+%04X>" % n
+        return c
+    return "".join(map(one, str(name)))
+
+
 def clean(text, stored=None):
-    """Words safe to print: no control characters, no sign-in token."""
-    text = CONTROL.sub(" ", str(text))
+    """Words safe to print: no control characters, nothing that can't be written out, no sign-in token."""
+    text = CONTROL.sub(" ", str(text)).encode("utf-8", "backslashreplace").decode("utf-8")
     if stored:
         text = text.replace(stored, "[token]")
     return SECRET.sub("[token]", text)
@@ -1044,7 +1063,7 @@ def end_check(folder, snap_dir, quarantine, journal):
             n = 1
             while os.path.lexists(to := os.path.join(quarantine, "_long", str(n))):
                 n += 1
-        say("set aside %s (%s), now in %s" % (rel, what, to))
+        say("set aside %s (%s), now in %s" % (show_name(rel), what, show_name(to)))
         try:
             os.makedirs(os.path.dirname(to), exist_ok=True)
             at = os.path.dirname(os.path.join(folder, rel))
@@ -1057,7 +1076,7 @@ def end_check(folder, snap_dir, quarantine, journal):
                 if mode & 0o300 != 0o300:
                     os.chmod(at, mode)
         except (OSError, shutil.Error):
-            say("COULD NOT set aside %s: don't use the folder before you've looked at it" % rel)
+            say("COULD NOT set aside %s: don't use the folder before you've looked at it" % show_name(rel))
 
     def put_back(rel):
         at = folder
@@ -1075,11 +1094,11 @@ def end_check(folder, snap_dir, quarantine, journal):
             try:
                 copy_entry(kept, to)
             except OSError:
-                say("COULD NOT put back the original %s" % rel)
+                say("COULD NOT put back the original %s" % show_name(rel))
 
     entries, missed = walk(folder)
     if missed:
-        where = [cut(p, 100) for p in missed if p][:5]
+        where = [cut(show_name(p), 100) for p in missed if p][:5]
         say("the folder could not be checked whole: it is too big, or part of it can't be read%s. Look through it before you use it" % (
             " (%s%s)" % (", ".join(where), " and more" if len(missed) > len(where) else "") if where else ""))
     watched_now = {}
@@ -1094,16 +1113,16 @@ def end_check(folder, snap_dir, quarantine, journal):
             if PICTURE.match(rel) and stat.S_ISREG(st.st_mode) and not st.st_mode & 0o6000:
                 continue
             if st.st_mode & 0o6000 and (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-                say("setuid bit taken off %s" % rel)
+                say("setuid bit taken off %s" % show_name(rel))
                 os.chmod(path, st.st_mode & 0o1777)
             installed = bool(INSTALLED.search(rel))
             if installed:
                 pass  # a link to the system's Python, a socket a tool left: not said of what was installed
             elif stat.S_ISLNK(st.st_mode):
                 if not inside(os.path.realpath(path), folder):
-                    say("look at %s (a link leading outside)" % rel)
+                    say("look at %s (a link leading outside)" % show_name(rel))
             elif not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
-                say("look at %s (not an ordinary file)" % rel)
+                say("look at %s (not an ordinary file)" % show_name(rel))
             if rel.rpartition("/")[2].lower() == "head" and rel.rpartition("/")[0] in made and not stat.S_ISDIR(st.st_mode):
                 aside(rel, "new: git would take that folder for a repository")
             elif runs_by_itself(rel, st) or (not stat.S_ISDIR(st.st_mode) and (in_repository(rel, repos) or taken_in(rel, taken))):
@@ -1115,23 +1134,23 @@ def end_check(folder, snap_dir, quarantine, journal):
             elif not installed and not stat.S_ISDIR(st.st_mode) and any(r.search(rel) for r in WATCHED):
                 watched_now[rel] = mark_of(path, st)
         except Exception:  # whatever one thing does, the rest is looked at all the same
-            say("look at %s (it couldn't be checked)" % rel)
+            say("look at %s (it couldn't be checked)" % show_name(rel))
     for rel, was in snap["files"].items():
         path = os.path.join(folder, rel)
         try:
             if os.path.lexists(path) and mark_of(path, os.lstat(path)) == was and os.path.realpath(os.path.dirname(path)) == os.path.dirname(path):
                 continue
-            if not any(rel in f for f in found):
-                say("put back %s (the session removed it)" % rel)
+            if not any(show_name(rel) in f for f in found):
+                say("put back %s (the session removed it)" % show_name(rel))
             put_back(rel)
         except Exception:
-            say("COULD NOT put back the original %s" % rel)
+            say("COULD NOT put back the original %s" % show_name(rel))
     for rel, h in watched_now.items():
         if snap["watched"].get(rel) != h:
-            say("look at %s (%s)" % (rel, "changed" if rel in snap["watched"] else "new"))
+            say("look at %s (%s)" % (show_name(rel), "changed" if rel in snap["watched"] else "new"))
     for rel in snap["watched"]:
         if rel not in watched_now:
-            say("look at %s (removed)" % rel)
+            say("look at %s (removed)" % show_name(rel))
     return found
 
 
@@ -1264,6 +1283,7 @@ def finish(r, c):
     if not isinstance(kept, dict):
         kept = {"cannot": "the folder couldn't be read by git", "commits": [], "notInPatch": [], "uncommitted": 0}
     patch = read_plain(os.path.join(source, "left.patch"), 45 * 1024 * 1024)
+    kept["notInPatch"] = [show_name(n) for n in kept.get("notInPatch") or []]
     kept["patch"] = None
     if patch:
         store(os.path.join(d, "left.patch"), patch)
@@ -2716,6 +2736,9 @@ def main(argv):
     if not argv or argv[0] not in COMMANDS:
         sys.stderr.write(USAGE + "\n")
         return 0 if argv[:1] in ([], ["help"], ["--help"]) else 2
+    for stream in (sys.stdout, sys.stderr):  # a name that isn't UTF-8, in a folder's path say, never ends a command
+        with contextlib.suppress(AttributeError, ValueError):
+            stream.reconfigure(errors="backslashreplace")
     try:
         ensure_state()
         return COMMANDS[argv[0]](argv[1:])

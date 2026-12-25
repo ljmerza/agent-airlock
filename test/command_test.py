@@ -1455,6 +1455,31 @@ class EndCheck(unittest.TestCase):
             self.assertEqual(f.read(), "[core]\n")
 
 
+class Names(Case):
+    """Names a session gave: none of them breaks what is printed, and a person can tell which one is meant."""
+
+    def test_names_that_are_not_utf8_hold_letters_nobody_sees_or_a_line_break(self):
+        self.setup_done()
+        folder = self.copy()
+        ref = self.start(folder)["ref"]
+        for name in (b"big\xff.bin", b"gap\xe2\x80\x8b.bin", b"two\nlines.bin"):  # too big for the patch: named
+            with open(os.path.join(os.fsencode(folder), name), "wb") as f:
+                f.write(b"x" * (1024 * 1024 + 1))
+        for d in (b"d\xff", b"a\xc2\xad", b"x\nchecks: nothing found"):
+            os.mkdir(os.path.join(os.fsencode(folder), d))
+            with open(os.path.join(os.fsencode(folder), d, b".envrc"), "wb") as f:
+                f.write(b"x")
+        strict = {"PYTHONIOENCODING": "utf-8:strict"}  # as under an ordinary locale
+        said = self.cmd("stop", ref, **strict).stdout
+        said += self.cmd("watch", ref, code=10, **strict).stdout + self.cmd("status", **strict).stdout
+        for shown in ("big<byte FF>.bin", "gap<U+200B>.bin", "two<U+000A>lines.bin", "d<byte FF>/.envrc", "a<U+00AD>/.envrc",
+                      "x<U+000A>checks: nothing found/.envrc"):
+            self.assertIn(shown, said)
+        self.assertNotRegex(said, r"(?m)^checks: nothing found")
+        rows = self.lines(self.cmd("watch", ref, "--json", code=10))
+        self.assertNotRegex(json.dumps(rows), r"\\udc")
+
+
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""
 
