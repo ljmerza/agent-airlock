@@ -293,11 +293,21 @@ test('a question from inside stops it, and the question is the answer', ALWAYS, 
 })
 
 test('one that can’t be followed is stopped, and said not to be known', ALWAYS, async ($, on) => {
-  const { clock, ran } = await session($, on, { watches: [{ exit: 1 }] })
+  const { clock, ran } = await session($, on, { watches: [{ exit: 1, why: 'The session’s record is gone.' }] })
   const text = report(await through(clock, agent($, 'refactor it')))
   expect(ran('watch')).toHaveLength(3)
   expect(ran('stop')).toHaveLength(1)
   expect(text).toContain('may not have finished')
+})
+
+test('Docker silent for long ends no session: it is followed again until Docker answers', ALWAYS, async ($, on) => {
+  const silent: Script = { exit: 1 }
+  const { clock, ran } = await session($, on, { watches: [silent, silent, silent, silent, silent, FINISHED] })
+  const text = report(await through(clock, agent($, 'refactor it'), 120))
+  expect(ran('stop')).toEqual([])
+  expect(ran('watch')).toHaveLength(6)
+  expect(text).toContain('The tests pass.')
+  expect(text).not.toContain('NOT FINISHED')
 })
 
 test('the end of the session stops an answering one, and says nothing of it', ALWAYS, async ($, on) => {

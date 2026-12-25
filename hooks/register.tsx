@@ -52,6 +52,10 @@ const ANSWER_LINGER = '1'
 const PLACE_MS = 10_000
 /** How often following an answering session is taken up again before it counts as lost. */
 const ANSWER_TRIES = 3
+/** Following that Docker's silence ended is not one of those: nothing says the session is gone. So many of them, at 90 s of silence each, outlast any session. */
+const SILENT_TRIES = 200
+/** What the command says when it gives up because Docker doesn't answer. */
+const SILENT = /Docker isn['’]t answering/
 /** The answers kept. */
 const MAX_ANSWERS = 30
 const answersAtom = atom({ plugin: 'agent-airlock', key: 'answers' } as const, [] as IsoAnswer[], { shape: 'answers-1' })
@@ -867,6 +871,7 @@ async function followAnswer($: EngineInterface, id: string, ref: string): Promis
   let seen = nothingSeen()
   let why = ''
   let isStopping = false
+  let silent = 0
   for (let attempt = 0; attempt < ANSWER_TRIES; attempt++) {
     seen = nothingSeen() // each watch replays from the start
     let buf = ''
@@ -902,6 +907,10 @@ async function followAnswer($: EngineInterface, id: string, ref: string): Promis
       why = errText(err)
     }
     if (seen.ended || isUnloading) return seen
+    if (SILENT.test(why) && silent < SILENT_TRIES && !jobs.get(id)?.isCancelled) {
+      silent += 1
+      attempt -= 1
+    }
     if (attempt + 1 < ANSWER_TRIES) await $.clock.sleep(2000)
   }
   // Not followed, so not seen: it is stopped rather than left running.

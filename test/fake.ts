@@ -20,6 +20,10 @@ export type Script = {
   waiting?: Waiting | null
   /** watch's exit code: 0, 10, 11, 12 print an end first; 1 prints the steps and gives up. */
   exit?: 0 | 1 | 10 | 11 | 12
+  /** What `watch` says on stderr as it gives up (exit 1); Docker's silence unless said. */
+  why?: string
+  /** What `watch` says on stderr as it gives up (exit 1); Docker's silence unless said. */
+  why?: string
   /** The child dies from outside after the steps (no end). */
   signal?: string
   /** The stream fails after this many pieces (0: before any), as an aborted dispatch's does. */
@@ -240,7 +244,7 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
     if (s.signal) return { value: { code: null, signal: s.signal } }
     const code = s.exit ?? 0
     if (code === 1) {
-      yield { stream: 'stderr' as const, text: 'fake-cmd: Docker isn’t answering.\n' }
+      yield { stream: 'stderr' as const, text: `fake-cmd: ${s.why ?? 'Docker isn’t answering.'}\n` }
       return { value: { code: 1, signal: null } }
     }
     return { value: { code, signal: null } }
