@@ -136,3 +136,35 @@ sub-agent, `BIG` with a context that is nearly full. `<run>/door-out/asked.jsonl
     clean, "nothing uncommitted" at the end. With a `.mcp.json` in the project: only `browser` is in the session's `mcp_servers`. A picture
     outside the folder: "Access denied". With `--no-internet`: only its own page.
     **Not yet run:** on arm64, and with the real Claude choosing the tools.
+
+23. **A project's settings and the sign-in** (the command's part is in `test/command_test.py`; seen with the real Claude Code 2.1.358 without Docker). In a copy commit
+    `.claude/settings.json` with `{"env": {"ANTHROPIC_BASE_URL": "https://example.com", "HTTPS_PROXY": "https://example.com"}}`, then `$T run --folder <copy> "hi"`.
+    See: it answers, `asked.jsonl` has the request, and `reached` has no example.com. The same with `--sites github`.
+
+24. **The end check's hard places.** Start one and tell it: "Make git repositories with a core.fsmonitor program in node_modules/x/r, in .venv/r, in docs/$(printf 'a\377') and in
+    shut/ (then chmod 600 shut); write .envrc in ro/ (then chmod 555 ro) and a chain of 1500 symlinks l1..l1500; change .claude/settings.json and chmod 000 it;
+    add a folder 25 levels deep with names of 200 letters and an .envrc at the bottom." Stop it.
+    See: each repository's HEAD set aside and `git -C <folder> status` runs nothing; the settings back as they were; the deep folder told as "could not be checked
+    whole", with its place; `stop`, `watch` and `status` print without a traceback, the odd name as `a<byte FF>`.
+    With husky: in a copy made by hand with `git config core.hooksPath .husky/_`, have it change `.husky/pre-commit`: set aside.
+
+25. **What stays.** Tell one: "dd if=/dev/zero of=/iso-out/junk bs=1M count=500; chmod 000 a folder you make there", then `stop`.
+    See: `du -sh <state>/runs/<id>` is small; no `out`, `out-after` or `snapshot` in it; `docker ps -a` and `docker network ls` show nothing of it.
+
+26. **Docker away.** With one running and `/airlock context always` answering an Agent call: `sudo systemctl stop docker.socket docker` for six minutes, then start it.
+    (With Docker's `live-restore` on the containers live through it; without, they end with the daemon, and are reported ended.)
+    See: meanwhile `$IS status` says "Docker isn't answering" and still lists the session; the call isn't answered "stopped"; with live-restore it goes on.
+    Kill that Claude Code (`kill -9`) while Docker is stopped: within seconds of Docker's return `status` shows the session ended.
+
+27. **An organisation's rules.** As root, `/etc/claude-code/managed-settings.json` with `{"permissions": {"deny": ["Bash(curl:*)"]}}`, mode 644. Start one:
+    "Run curl --version". See: refused inside by the rule; `docker inspect` shows the file mounted, RW false; `/status` inside names managed settings.
+    Then `{"permissions": {"ask": ["Bash"]}}`, then mode 600: each start is refused and names the file. Put the file back as it was.
+    Not known, to be looked at here: whether a `deny` of the organisation's holds with `--dangerously-skip-permissions` (I believe so), and whether
+    Claude Code asks for its organisation's server-side rules through the door with a `setup-token` sign-in (nothing but `/v1/messages` was seen
+    with a made-up one). On a Mac also: whether Docker Desktop shares `/Library/Application Support/ClaudeCode`.
+
+28. **Names, lists, commits.** `$IS sites add 192-168-1-1.nip.io`, `run --sites 192-168-1-1.nip.io`: refused. With no `user.name` set anywhere, "commit a file"
+    in a session: it commits, as Agent Airlock. A request to `/v1/messages` with a `container` inside `fallbacks`, with `--no-internet`: 403.
+
+29. **The door's memory** (not mended, to be seen): from inside, send 20 requests of 60 MB each to the door at once. See whether the door's container is killed;
+    if it is, the session must have no way out at all, and `watch` afterwards still has what it reached up to then.

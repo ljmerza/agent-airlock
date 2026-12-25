@@ -126,7 +126,8 @@ The call's `model`, `isolation` and name are not carried over, and neither are t
 - **It never says it went well when it didn't.** An answer starts with `NOT FINISHED` when the time ran out, its container
   or Claude Code ended by itself, it was stopped, its turn ended in an error, or it couldn't be followed (then it is
   stopped). A question it asks that only an answer gets it past stops it, and the question is the answer. What the end check
-  found comes first. A question it merely writes in its report is not told apart from any other report.
+  found comes first. A question it merely writes in its report is not told apart from any other report. Docker not
+  answering is no reason to stop one: it is followed again until Docker answers.
 
 **What becomes of the session.** In every case its copy stays, with what was done.
 
@@ -141,8 +142,11 @@ The call's `model`, `isolation` and name are not carried over, and neither are t
 | A reload of the mod | a background one is followed on; one a call waits for keeps going, as the reload waits for the call |
 | The mod is switched off mid-way | nothing follows it: it ends by itself as any session does, and `agent-airlock status` shows it |
 
-That shell is gone if the machine restarts or it is killed too; the session's own time limit still holds. A kill in the
-few seconds while a session is starting can leave one that only its time limit ends; `/airlock status` shows it.
+That shell is gone if the machine restarts or it is killed too; the session's own time limit still holds. It tries again
+while its stop fails, with Docker silent say. A kill while a session is still starting (it can take a minute or more)
+leaves one without that shell: it ends by itself a minute after its report, or at its time; `/airlock status` shows it.
+The shell is for sessions that answer an Agent call. One started by `airlock_start` or in a terminal runs on when its
+asker goes, until [its end](#its-end-and-more-time).
 
 **What still gets past.** It is not a wall around Claude:
 
@@ -170,7 +174,7 @@ or use `--sites`, `--no-internet` and `--clean` in a terminal.
   (npm, PyPI, crates, Go, Maven and Ubuntu's apt) and `github`. [The door](#the-door) passes only these, only https on port 443, and only when
   the TLS opening is for the name that was asked for. Claude's own web search is off, since it would go past the list. You keep the lists:
   `agent-airlock sites` shows them, `sites add <name>` and `sites remove <name>` change them. A start may name any part of what they hold;
-  a name on none of them is refused with words that say how you add it. At first they hold the two ready lists.
+  a name on none of them is refused with words that say how you add it, and so is a name that leads to an address that isn't public. At first they hold the two ready lists.
 
 - **No internet.** It reaches Claude's service and nothing else: no web pages, downloads or package installs, no name lookups, none
   of your network. Claude's own web search and page reading are off too. For private code, for files you don't trust, and for work
@@ -195,7 +199,8 @@ site of the same front; the door can't see that. Add names you'd trust with the 
 
 **What it reached.** The door counts, for each host asked for, how often, how many bytes went each way, and whether it passed. `watch` and `stop`
 sum it up at the end ("reached: github.com 14 times (2 MB sent); refused: example.com 3 times"); `watch --json` has it whole. Names
-only: not which page, and nothing of what was said. It is kept with the session (`runs/<id>`).
+only: not which page, and nothing of what was said. It is kept with the session (`runs/<id>`). The door writes it down once a second, so should the
+door itself die (a session can make it run out of memory, and then has no way out at all), the last second is missing.
 
 ## The door
 
@@ -203,7 +208,7 @@ A second small container for each session, from the same image, and the session'
 of its own (`--internal`) with only the door on it. The door answers two things:
 
 - **Claude's service.** Only `POST /v1/messages` and its `count_tokens`; Claude Code inside is pointed at the door with
-  `ANTHROPIC_BASE_URL`. The door passes a request on as it came, or refuses it: every header and the body are untouched, and so is the
+  `ANTHROPIC_BASE_URL` (a project's own settings can't change that, nor the proxy variables). The door passes a request on as it came, or refuses it: every header and the body are untouched, and so is the
   answer. (`Host` and `Connection`, which are about each connection and not the request, are the door's own.) It has no sign-in, adds
   none, and keeps none of what passes; it counts requests and bytes.
 - **The web**, as a proxy (`HTTPS_PROXY`, `HTTP_PROXY`), as far as the session's reach goes. It looks a name up itself, and goes only to public addresses.
@@ -271,7 +276,7 @@ end from a file on a mount that is read-only in there, and never go past 240 min
 checked-out branch: its own objects, no remote, on a branch `airlock/<id>`, in `~/airlock/<name>-<id>` (move it with
 the option `copiesFolder`). Nothing is written to your project. **Uncommitted, untracked and ignored files stay
 behind**, and the answer says how many: they are where secrets tend to be, and carrying them would mean running your
-repository's git filters. `run`, `watch` and `stop` say where the copy is and how to bring the work back: `git fetch`
+repository's git filters. It commits under your git name; where you have none, as `Agent Airlock <airlock@iso.invalid>`. `run`, `watch` and `stop` say where the copy is and how to bring the work back: `git fetch`
 from the copy, look, then merge.
 
 Copies stay until you remove them. `agent-airlock copies` lists them, with how large each is and whether its work is back;
@@ -301,7 +306,9 @@ by the `command` option has to take it too, once `maxSessions` is set, and `--co
 
 Its state is in `$XDG_STATE_HOME/agent-airlock` (or `~/.local/state/agent-airlock`), 0700: the token (0600),
 and one folder per session with its events, patch and anything the end check set aside. It never reads your
-`~/.claude`, your Claude credentials or your settings. Nothing removes old session folders: delete `runs/<id>` yourself.
+`~/.claude`, your Claude credentials or your settings (an organisation's [managed settings](#an-organisations-rules) aren't yours, and are read).
+After a session's end its folder keeps what you are told of, the record, the door's list and the messages sent to it: what the session
+wrote beside that goes. Nothing removes old session folders: delete `runs/<id>` yourself.
 
 The mod's option `command`: empty uses the mod's own command; otherwise another program with the same words.
 
@@ -329,8 +336,24 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
   minutes). At the end what it left uncommitted is kept as a patch. A root process in the container ends it 2 minutes
   after its time, and Docker's health check does 30 seconds after that. [Its end, and more time](#its-end-and-more-time) says the rest.
 - **End check:** a folder made to look like a git repository (it loses its `HEAD`), hooks, `.claude` settings, skills, commands and agents, `.mcp.json`, `.envrc`, git config and hooks,
-  editor tasks and the like that are new or changed are moved aside and the originals put back. Compose files,
-  Dockerfiles, services, workflows, `bin/*` and CLAUDE.md are reported.
+  the hooks folder and included files that the folder's own git config names, editor tasks and the like that are new or changed are moved
+  aside and the originals put back. That goes for `node_modules` and `.venv` too, where the rest of what packages bring isn't
+  looked at. Compose files, Dockerfiles, services, workflows, `bin/*` and CLAUDE.md are reported. Where part couldn't be looked at
+  (too big, too deep to be named, not yours) it says so: don't take that for nothing found. A byte that isn't UTF-8 or a letter nobody sees in a
+  name is shown as its number. **It looks at the files, not at commits:** what a session committed comes with a fetch even where the file was
+  set aside, so read the log before you merge. Programs your own tools run from elsewhere in the folder (a script a hook calls, a
+  `Makefile`, a package's scripts) are the project's code, and aren't judged.
+
+## An organisation's rules
+
+Where this computer has Claude Code's managed settings (`/etc/claude-code/managed-settings.json` and `managed-settings.d/`; on a Mac
+`/Library/Application Support/ClaudeCode/`), a session gets the very files, read-only, at `/etc/claude-code/`. None is copied or written.
+Where one can't hold in there, **no session starts**, and the refusal names it: one that can't be read; a program to run (helpers, status
+lines, hooks of the `command` kind) or an address to call (`http` hooks); `permissions.ask` or a forbidden bypass mode, as nobody is asked
+in a session; the sandbox; plugins switched on; an `env` that names a proxy, a gateway, a sign-in, telemetry or a path of this computer;
+`forceLoginMethod` `console`; `managed-mcp.json`; a Mac's managed preferences (`com.anthropic.claudecode.plist`). `permissions.deny` and
+the rest hold as they are. Not carried: an organisation's `CLAUDE.md` there. What Anthropic's site holds for an organisation is for
+Claude Code to ask for itself: the door passes messages only, and nobody answers in its place.
 
 ## What to know
 
@@ -339,9 +362,11 @@ The mod's option `command`: empty uses the mod's own command; otherwise another 
 - Each session takes one Docker network. Docker has room for about 30 of its default size; then a start says it couldn't make one.
 - A session stops on time by itself, but its container is removed and its folder is checked only by the next `watch`,
   `status`, `stop`, `tell` or `run`. **Don't use the copy before one of them said it ended.**
-- There is no disk quota: a session can fill the disk through its folder.
+- There is no disk quota, and nothing counts what a session writes: it can fill the disk through its folder, and through the folder in the
+  state folder that its words and patch come out in (that one is removed at its end).
 - A change of your public address reaches the firewall of a running session's door only while it is watched.
-- The patch leaves out new files over 1 MB (they are named) and is dropped whole over 20 MB. The folder keeps all of it.
+- The patch leaves out new files over 1 MB and new files past the first 200 (ten are named, the rest counted), and over 20 MB it has no changes
+  to files git knows. The folder keeps all of it.
 - Rootless Docker, user-namespace remapping and a remote Docker are refused. SELinux hosts are not handled.
 - Not there: a queue of starts (`--queue`; it would have to start a session from inside `status` or `watch`, without
   anyone asked, which is not small), a local-network mode, and dialogs: the agent asks in its own words and waits.
