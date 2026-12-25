@@ -63,7 +63,7 @@ def write_new(path, data):
 
 def take_patch(folder, base, out):
     """Writes out/left.patch (uncommitted work, new files too) and out/kept.json. Never changes the folder."""
-    kept = {"uncommitted": 0, "notInPatch": [], "commits": [], "cannot": None, "isCut": False}
+    kept = {"uncommitted": 0, "notInPatch": [], "moreNotInPatch": 0, "commits": [], "cannot": None, "isCut": False}
     cfg = tempfile.NamedTemporaryFile("w", delete=False)
     cfg.write("[safe]\n\tdirectory = *\n")
     cfg.close()
@@ -86,6 +86,7 @@ def take_patch(folder, base, out):
         if len(patch) > PATCH_MAX:
             patch, kept["isCut"] = b"", True
             kept["notInPatch"] += [os.fsdecode(n) for n in changed[:100]]
+            kept["moreNotInPatch"] += max(0, len(changed) - 100)
         for i, raw in enumerate(fresh):
             name = os.fsdecode(raw)
             try:
@@ -97,6 +98,8 @@ def take_patch(folder, base, out):
             except (OSError, RuntimeError, subprocess.SubprocessError):
                 if len(kept["notInPatch"]) < 100:
                     kept["notInPatch"].append(name)
+                else:
+                    kept["moreNotInPatch"] += 1
         remove(os.path.join(out, "left.patch"))
         if patch:
             write_new(os.path.join(out, "left.patch"), patch)

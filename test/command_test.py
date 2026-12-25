@@ -1622,6 +1622,16 @@ class WhatIsKept(Case):
         self.cmd("stop", ref)
         self.assertEqual(self.git(folder, "log", "-1", "--format=%s by %an <%ae>"), "feat: done by Agent Airlock <airlock@iso.invalid>")
 
+    def test_every_new_file_left_out_of_the_patch_is_counted(self):
+        self.setup_done()
+        folder = self.copy()
+        ref = self.start(folder)["ref"]
+        for n in range(315):
+            self.write(folder, "new/%03d" % n, "x\n")
+        said = self.cmd("stop", ref).stdout
+        self.assertIn("315 files uncommitted", said)
+        self.assertIn("and 105 more", said)
+
 
 class Watchdog(Case):
     """The small shell the mod puts beside a session that answers a call (hooks/register.tsx), run as it is."""

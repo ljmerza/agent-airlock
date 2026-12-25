@@ -1507,6 +1507,9 @@ def kept_words(k):
     words = "%s; %s since its start" % (left, "no commits" if c == 0 else "%d commit%s" % (c, "" if c == 1 else "s"))
     if k.get("notInPatch"):
         words += "; not in the patch: %s" % ", ".join(k["notInPatch"][:10])
+        more = len(k["notInPatch"][10:]) + k.get("moreNotInPatch", 0)
+        if more:
+            words += " and %d more" % more
     return words
 
 
