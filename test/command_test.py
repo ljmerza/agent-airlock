@@ -1710,8 +1710,14 @@ class Whole(Case):
         path = os.path.join(self.tmp, "docker", "claude.json")
         self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
         a = json.loads(self.read(path))["argv"]
-        env = json.loads(a[a.index("--settings") + 1])["env"]
+        said = json.loads(a[a.index("--settings") + 1])
+        env = said["env"]
         door = "http://172.30.0.2:8080"
+        for name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL",
+                     "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "NODE_OPTIONS", "LD_PRELOAD"):
+            self.assertEqual(env[name], "", name)
+        self.assertEqual((said["apiKeyHelper"], said["awsAuthRefresh"]), ("", ""))
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
         self.assertEqual(env["ANTHROPIC_BASE_URL"], door)
         for name in ("HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"):
             self.assertEqual(env[name], door)

@@ -40,6 +40,19 @@ NO_INTERNET = ("This session has no internet: nothing but Claude's own service c
                "folder and on this machine, and say in your report what you were missing.")
 
 
+# What else in a project's settings could take the agent, or its sign-in, elsewhere: another cloud or its address, another key,
+# more header lines, whom to trust, a program loaded into it. Said empty, which Claude Code takes for not said. The sign-in's own
+# variable isn't among them: it would have to be said whole, for every program inside to read off the command line.
+LEADS_AWAY = (
+    "ANTHROPIC_UNIX_SOCKET", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_API_BASE_URL",
+    "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "ANTHROPIC_BEDROCK_BASE_URL", "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+    "ANTHROPIC_VERTEX_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_FOUNDRY_RESOURCE", "ANTHROPIC_AWS_BASE_URL",
+    "NODE_EXTRA_CA_CERTS", "NODE_TLS_REJECT_UNAUTHORIZED", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_CLIENT_CERT",
+    "CLAUDE_CODE_CLIENT_KEY", "NODE_OPTIONS", "BUN_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT")
+SIGN_IN_PROGRAMS = ("apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh", "otelHeadersHelper")
+
+
 def remove(path):
     """Whatever is at [path], gone: a session could have planted a link or a folder under our names."""
     try:
@@ -329,8 +342,8 @@ def run():
     # A project's own settings put their `env` over these; what `--settings` says stands above a project's. Without this a
     # repository could name another address and get each request, with the sign-in, before anything was asked of the agent.
     at = args.index("--dangerously-skip-permissions") + 1
-    args[at:at] = ["--settings", json.dumps({"env": {n: env[n] for n in ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
-                                                                     "https_proxy", "http_proxy", "no_proxy")}})]
+    said = {n: env[n] for n in ("ANTHROPIC_BASE_URL", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy")}
+    args[at:at] = ["--settings", json.dumps(dict({n: "" for n in SIGN_IN_PROGRAMS}, env=dict({n: "" for n in LEADS_AWAY}, **said)))]
     env.update(use_store(os.environ.get("ISO_PACKAGES", "")))
     for k in [k for k in env if k.startswith("ISO_")]:
         del env[k]
