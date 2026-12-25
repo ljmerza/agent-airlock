@@ -853,7 +853,8 @@ async function startAnswer($: EngineInterface, prompt: string): Promise<{ ok: tr
  */
 const WATCHDOG =
   'p=$PPID; run=$(command -v setsid || command -v nohup); ' +
-  '$run sh -c \'end=$(($(date +%s) + 15000)); while kill -0 "$1" 2>/dev/null; do [ "$(date +%s)" -lt "$end" ] || exit 0; sleep 2; done; "$2" stop "$3"\' ' +
+  '$run sh -c \'end=$(($(date +%s) + 15000)); while kill -0 "$1" 2>/dev/null; do [ "$(date +%s)" -lt "$end" ] || exit 0; sleep 2; done; ' +
+  'until "$2" stop "$3"; do [ "$(date +%s)" -lt "$end" ] || exit 0; sleep 5; done\' ' +
   'airlock-watchdog "$p" "$1" "$2" </dev/null >/dev/null 2>&1 & echo $!'
 
 async function armWatchdog($: EngineInterface, id: string): Promise<string | null> {

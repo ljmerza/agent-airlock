@@ -6,6 +6,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1523,6 +1524,31 @@ class Names(Case):
         self.assertNotRegex(said, r"(?m)^checks: nothing found")
         rows = self.lines(self.cmd("watch", ref, "--json", code=10))
         self.assertNotRegex(json.dumps(rows), r"\\udc")
+
+
+class Watchdog(Case):
+    """The small shell the mod puts beside a session that answers a call (hooks/register.tsx), run as it is."""
+
+    def test_it_stops_the_session_once_the_asker_is_gone_and_tries_again_while_that_fails(self):
+        text = self.read(os.path.join(ROOT, "hooks", "register.tsx")).split("const WATCHDOG =\n")[1].split("\n\n")[0]
+        shell = "".join(x.replace("\\'", "'") for x in re.findall(r"'((?:\\.|[^'\\])*)'", text))
+        said = os.path.join(self.tmp, "said")
+        command = os.path.join(self.tmp, "command")
+        # Docker is silent the first time.
+        self.write(self.tmp, "command", '#!/bin/sh\necho "$@" >> "%s"\n[ "$(wc -l < "%s")" -gt 1 ]\n' % (said, said))
+        os.chmod(command, 0o755)
+        asker = subprocess.Popen(["sh", "-c", 'sh -c "$1" airlock "$2" "$3"; read x', "asker", shell, command, "the-id"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(asker.wait)
+        dog = int(asker.stdout.readline())
+        self.addCleanup(subprocess.run, ["kill", str(dog)], capture_output=True)
+        time.sleep(0.5)
+        self.assertFalse(os.path.exists(said), "it waits while the asker lives")
+        asker.kill()
+        asker.wait()
+        self.until(lambda: os.path.exists(said) and self.read(said) == "stop the-id\nstop the-id\n", 20)
+        asker.stdin.close()
+        asker.stdout.close()
 
 
 class Whole(Case):
