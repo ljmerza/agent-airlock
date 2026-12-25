@@ -250,7 +250,9 @@ class NoInternet(DoorCase):
                      user(url), user(doc), user({"type": "tool_result", "tool_use_id": "1", "content": [url]}),
                      user({"type": "document", "source": {"type": "content", "content": [url]}}), {"system": [url]},
                      user({"type": "tool_addition", "tools": [{"type": "web_fetch_20250910", "name": "f"}]}),
-                     user({"type": "tool_addition", "tool": {"type": "web_fetch_20250910", "name": "f"}})):
+                     user({"type": "tool_addition", "tool": {"type": "web_fetch_20250910", "name": "f"}}),
+                     {"fallbacks": [{"model": "m", "container": "c1"}]}, {"fallbacks": [{"model": "m", "mcp_servers": [{"name": "x"}]}]},
+                     {"fallbacks": [{"Container": "c1"}]}, {"Fallbacks": []}):
             status, _, text = self.ask(dict(ASK, **more))
             self.assertEqual(status, 403, more)
             self.assertIn("doesn't let Claude's service go to the web", text)

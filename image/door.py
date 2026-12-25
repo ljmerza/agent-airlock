@@ -71,11 +71,13 @@ def web_asked(body):
     Tools are let through by a list of those known not to, so a new kind of the service's own is refused."""
     if not isinstance(body, dict):
         return "a body that isn't an object"
-    for k in body:
-        if k.lower() in ("mcp_servers", "container") and body[k]:
-            return "%s in the request" % k.lower()
-        if k.lower() in ("tools", "messages", "system", "mcp_servers", "container") and k != k.lower():
-            return "a key it doesn't know"
+    fallbacks = body.get("fallbacks")  # each of these may be asked in the request's place, with keys of its own
+    for asked in [body, *(x for x in fallbacks if isinstance(x, dict))] if isinstance(fallbacks, list) else [body]:
+        for k in asked:
+            if k.lower() in ("mcp_servers", "container") and asked[k]:
+                return "%s in the request" % k.lower()
+            if k.lower() in ("tools", "messages", "system", "mcp_servers", "container", "fallbacks") and k != k.lower():
+                return "a key it doesn't know"
 
     todo = [body]
     while todo:
