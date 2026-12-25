@@ -689,6 +689,14 @@ async function limitCommand($: EngineInterface, want: string | undefined, isPers
   return `At most ${want} at once, from now on (the mod\u2019s maxSessions). What already runs keeps running.`
 }
 
+/** `/airlock internet [on|off]`: the command keeps it, for starts from a terminal too; setting it is for the person alone. */
+async function internetCommand($: EngineInterface, want: string | undefined, isPerson: boolean): Promise<string> {
+  if (want !== undefined && want !== 'on' && want !== 'off') return 'Usage: /airlock internet [on|off]'
+  if (want !== undefined && !isPerson) return '/airlock internet on|off runs only when you type it yourself.'
+  const r = await call($, want === undefined ? ['internet'] : ['internet', want], { timeoutMs: 15_000 })
+  return r.ok ? r.stdout.trim() : r.why
+}
+
 /** `/airlock copies [clean]`: the copies the command made; removing those whose work is back is for the person alone. */
 async function copiesCommand($: EngineInterface, what: string | undefined, isPerson: boolean): Promise<string> {
   if (what !== undefined && what !== 'clean') return 'Usage: /airlock copies [clean]'
@@ -1236,8 +1244,8 @@ export const register: Register = (on, options) => {
     })
     await $.command.register({
       name: 'airlock',
-      description: 'Agent Airlock: status, watch [id] (opens the pane), stop <id>, copies [clean], limit [n], context off|can|always|show',
-      argumentHint: 'status | watch [id] | stop <id> | copies [clean] | limit [n] | context off|can|always|show',
+      description: 'Agent Airlock: status, watch [id] (opens the pane), stop <id>, copies [clean], limit [n], internet [on|off], context off|can|always|show',
+      argumentHint: 'status | watch [id] | stop <id> | copies [clean] | limit [n] | internet [on|off] | context off|can|always|show',
     })
     // Here already in "always" mode, so it is there when the first call comes.
     if ((await modeNow($)) === 'always') await registerWait($)
@@ -1675,10 +1683,11 @@ export const register: Register = (on, options) => {
       const r = await stopOne($, arg)
       return { text: r.ok ? r.stdout.trim() || 'Stopped.' : r.why }
     }
+    if (sub === 'internet') return { text: await internetCommand($, arg, PERSON.has(e.origin.kind)) }
     if (sub === 'limit') return { text: await limitCommand($, arg, PERSON.has(e.origin.kind)) }
     if (sub === 'copies') return { text: await copiesCommand($, arg, PERSON.has(e.origin.kind)) }
     if (sub === 'context') return { text: await contextCommand($, arg, PERSON.has(e.origin.kind)) }
-    return { text: 'Usage: /airlock status | watch [id] | stop <id> | copies [clean] | limit [n] | context off|can|always|show' }
+    return { text: 'Usage: /airlock status | watch [id] | stop <id> | copies [clean] | limit [n] | internet [on|off] | context off|can|always|show' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

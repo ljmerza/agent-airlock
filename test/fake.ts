@@ -175,6 +175,8 @@ export function installFake(on: On, o: FakeOptions = {}): Call[] {
         if (rest.length === 0) return { value: ok(`aaaaaaaa  ${COPY}  3 MB  (from /tmp/project): its work is back\n3 MB in all.\n`) }
         if (rest[0] === 'clean') return { value: ok('Removed 1, 3 MB freed.\n') }
         return { value: ok(`${JSON.stringify((o.copies ?? []).map((path) => ({ path })))}\n`) }
+      case 'internet':
+        return { value: ok(`Internet for isolated sessions: ${rest[0] ?? 'on'}.\n`) }
       case 'limit':
         return { value: ok(`Isolated sessions at once: ${o.limit ?? '1'}\n`) }
       case 'guide':

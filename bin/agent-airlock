@@ -187,6 +187,14 @@ def cap_in_force(given):
     return given or limit()
 
 
+def internet_off():
+    """Whether the owner shut the internet off for every session. A file that can't be read counts as shut."""
+    return os.path.lexists(state("internet.json")) and load(state("internet.json")) != "on"
+
+
+NO_INTERNET_FOR_ANY = "The owner has shut the internet off for every session"
+
+
 # ── The websites a session may be given ────────────────────────────────────────────────────────
 
 READY_SITES = {
@@ -2282,6 +2290,11 @@ def cmd_run(words):
     if len(presets) > 1:
         raise Usage("one --preset")
     how = narrowed(presets[0], load_preset(presets[0]), said) if presets else whole(said)
+    if internet_off():
+        if said.get("network") == "sites":
+            raise Refused("%s, websites by name too: only the owner turns it on again (%s internet on). Start it without --sites, or ask." % (
+                NO_INTERNET_FOR_ANY, SELF))
+        how = {**how, "network": "claude", "sites": []}
     task = rest[0] if rest else stdin_text()
     r = start(os.path.abspath(folders[0]), [os.path.abspath(v) for k, v in flags if k == "--read"], how, task, take_max(flags),
               (dirs[0] if dirs else os.path.join(HOME, "airlock")) if copying else None)
@@ -2642,6 +2655,8 @@ def cmd_status(words):
     out("Starting from this command: %s; at a time: %s%s" % (
         "off" if why else "on", cap_in_force(most),
         " (the mod's maxSessions; a start from a terminal goes by `limit`: %s)" % limit() if most else ""))
+    if internet_off():
+        out("Internet: off for every new session")
     for w in why + ["%s: %s" % t for t in troubles]:
         out("- %s" % w)
     for r in running:
@@ -2661,6 +2676,20 @@ def cmd_limit(words):
     if rest:
         store(state("limit.json"), rest[0])
     out("Isolated sessions at once: %s" % limit())
+    return 0
+
+
+def cmd_internet(words):
+    _, rest = parse(words, {})
+    if len(rest) > 1 or (rest and rest[0] not in ("on", "off")):
+        raise Usage("internet [on|off]")
+    if rest:
+        store(state("internet.json"), rest[0])
+    out("Internet for isolated sessions: %s" % (
+        "off. Each new one reaches nothing but Claude, whatever its start or preset says." if internet_off() else
+        "on. A start may still go without it (--no-internet), or with some websites only (--sites)."))
+    if rest:
+        out("Those that run now keep what they were started with.")
     return 0
 
 
@@ -2870,6 +2899,9 @@ def cmd_guide(words):
             out("A start would go now. Running already: %s." % listed)
         else:
             out("A start would go now.")
+    if internet_off():
+        out("%s: whatever is said below, a new one reaches nothing but Claude, and --sites is refused. Only the owner turns it on "
+            "again, so ask if the work needs it." % NO_INTERNET_FOR_ANY)
     out("")
     out(GUIDE % {"self": SELF, "max": cap_in_force(most), "sites": ", ".join(owner_sites()) or "none",
                  "browser": "The image for it is built." if not obstacles(needs_token=False, browser=True) else
@@ -2881,6 +2913,7 @@ def cmd_guide(words):
 
 COMMANDS = {"run": cmd_run, "sites": cmd_sites, "watch": cmd_watch, "tell": cmd_tell, "more": cmd_more, "stop": cmd_stop, "status": cmd_status,
             "guide": cmd_guide, "setup": cmd_setup, "preset": cmd_preset, "packages": cmd_packages, "limit": cmd_limit,
+            "internet": cmd_internet,
             "copies": cmd_copies}
 
 USAGE = """usage: agent-airlock <command>
@@ -2903,6 +2936,7 @@ USAGE = """usage: agent-airlock <command>
   more <id> [minutes]    more time (15 unless said), up to 240 minutes in all
   stop <id>
   limit [1|3|5|10|unlimited]   how many may run at once
+  internet [on|off]   off: every new session reaches nothing but Claude, whatever its start or preset says
   packages | packages fill <project> | packages empty
                      the store of npm and pip packages every session can read: fill fetches what a project's lock files name
   preset save <name> [--minutes N] [--linger N] [--no-internet | --sites <list>] [--browser] [--clean] | preset [list] | preset show <name> | preset remove <name>

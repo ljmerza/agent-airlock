@@ -112,3 +112,18 @@ test('no tool sets the limit', THREE, async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   expect(got.tools.filter((t) => /limit|max|config/.test(t))).toHaveLength(0)
 })
+
+test('/airlock internet off typed by the person is kept by the command, for starts from a terminal too', UNSET, async ($, on) => {
+  const { argv } = await session($, on)
+  expect(await slash($, 'internet off')).toBe('Internet for isolated sessions: off.')
+  expect(argv('internet')).toEqual(['internet', 'off'])
+  expect(await slash($, 'internet')).toBe('Internet for isolated sessions: on.')
+  expect(argv('internet')).toEqual(['internet'])
+  expect(await slash($, 'internet maybe')).toBe('Usage: /airlock internet [on|off]')
+})
+
+test('/airlock internet on is for the person alone', UNSET, async ($, on) => {
+  const { calls } = await session($, on)
+  expect(await slash($, 'internet on', 'sdk')).toContain('only when you type it yourself')
+  expect(calls.filter((c) => c.argv[1] === 'internet')).toHaveLength(0)
+})

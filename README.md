@@ -68,7 +68,7 @@ followed session waits for you or has ended. They use fixed words, never the age
 `watch` says it started; then the old `watch` is ended.
 
 **`/airlock`**: `status` (the default), `watch [id]` (opens the pane, and follows `id` if given), `stop <id or name>`,
-`copies [clean]`, `limit [n]`, `context off|can|always|show` (below).
+`copies [clean]`, `limit [n]`, `internet [on|off]`, `context off|can|always|show` (below).
 `stop`, `copies clean`, `limit <n>` and `context always` run only when the person types them (or sends them through Remote Control);
 the model's way to stop one is `airlock_stop`.
 
@@ -179,6 +179,10 @@ or use `--sites`, `--no-internet` and `--clean` in a terminal.
 - **No internet.** It reaches Claude's service and nothing else: no web pages, downloads or package installs, no name lookups, none
   of your network. Claude's own web search and page reading are off too. For private code, for files you don't trust, and for work
   that must not look something up. The start proves it from inside the container, or there is no session.
+  **For every session:** `/airlock internet off`, or `agent-airlock internet off` in a terminal. From then on each new session is
+  started so, whatever Claude, a preset or the start says, those that answer an Agent call too, and one that names websites is
+  refused. `internet on` allows it again. Those that already run keep what they have. It is a setting, not a wall against a
+  program that runs as you outside a session: that could change it.
 - **A clean start.** The project tells it nothing: its CLAUDE.md files, rules, settings, hooks, skills, agents and MCP servers aren't
   used, though it can still read them as files. For a fresh opinion. Your own were never in there, with or without this.
 
@@ -299,6 +303,7 @@ agent-airlock copies | copies remove <id> [--force] | copies clean [--yes]
 agent-airlock preset save <name> [the flags from --minutes to --clean] | preset [list] | preset show <name> | preset remove <name>
 agent-airlock packages | packages fill <project> | packages empty
 agent-airlock sites [show] | sites add <name>... | sites remove <name>...
+agent-airlock internet [on|off]
 ```
 
 `run`, `status` and `guide` also take `--max <n>`, which is how the mod hands over `maxSessions`. Another program named

@@ -1703,6 +1703,33 @@ class Whole(Case):
         clean = argv("--no-internet", "--clean")
         self.assertEqual(clean[-3:], ["--setting-sources", "user", "--strict-mcp-config"])
 
+    def test_the_owner_shuts_the_internet_off_for_every_session(self):
+        self.setup_done()
+        self.cmd("limit", "unlimited")
+        self.cmd("preset", "save", "gh", "--sites", "github")
+        self.cmd("preset", "save", "open", "--minutes", "20")
+        self.assertIn("sessions: on", self.cmd("internet").stdout)
+        self.assertEqual(self.start(self.copy("before"), "x", FAKE_AGENT="1")["network"], "internet")
+        self.assertIn("sessions: off", self.cmd("internet", "off").stdout)
+        path = os.path.join(self.tmp, "docker", "claude.json")
+        for i, flags in enumerate(([], ["--no-internet"], ["--preset", "gh"], ["--preset", "open"], ["--copy"])):
+            with self.subTest(flags=flags):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+                r = self.start(self.copy("c%d" % i), "x", *flags, FAKE_AGENT="1")
+                self.assertEqual((r["network"], r.get("sites") or []), ("claude", []))
+                self.until(lambda: os.path.exists(path) and self.read(path).endswith("}"))
+                self.assertIn("WebFetch", json.loads(self.read(path))["argv"])
+        named = self.cmd("run", "--folder", self.copy("named"), "--sites", "github", "x", code=None)
+        self.assertNotEqual(named.returncode, 0)
+        self.assertIn("internet on", named.stderr + named.stdout)
+        self.assertIn("off for every new session", self.cmd("status").stdout)
+        self.assertIn("reaches nothing but Claude", self.cmd("guide").stdout.split("ISOLATED")[0])
+        self.write(self.state, "internet.json", "{half")  # one that can't be read counts as shut
+        self.assertIn("sessions: off", self.cmd("internet").stdout)
+        self.assertIn("sessions: on", self.cmd("internet", "on").stdout)
+        self.assertEqual(self.start(self.copy("after"), "x", FAKE_AGENT="1")["network"], "internet")
+
     def test_a_projects_settings_cannot_send_the_sign_in_elsewhere(self):
         """Claude Code puts a project's own `env` over the environment it was started with; what is said by `--settings` stands
         above that. Without it, a project's ANTHROPIC_BASE_URL got each request, sign-in and all."""

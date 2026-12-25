@@ -48,6 +48,9 @@ copies)
   *) echo "No copies." ;;
   esac
   ;;
+internet)
+  echo "Internet for isolated sessions: ${2:-on}."
+  ;;
 limit)
   echo "Isolated sessions at once: 1"
   ;;

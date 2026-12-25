@@ -30,7 +30,7 @@ test('/airlock stop <id> typed by the person stops it; without an id it says how
   expect(calls.at(-1)?.argv).toEqual([FAKE, 'stop', ID])
   expect((await $.command.run(typed('stop'))).text).toBe('Usage: /airlock stop <id>')
   expect((await $.command.run(typed('stop nope'))).text).toContain('That isn’t a session')
-  expect((await $.command.run(typed('frobnicate'))).text).toBe('Usage: /airlock status | watch [id] | stop <id> | copies [clean] | limit [n] | context off|can|always|show')
+  expect((await $.command.run(typed('frobnicate'))).text).toBe('Usage: /airlock status | watch [id] | stop <id> | copies [clean] | limit [n] | internet [on|off] | context off|can|always|show')
 })
 
 test('/airlock stop not typed by the person stops nothing', OPTIONS, async ($, on) => {
