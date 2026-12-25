@@ -1177,10 +1177,11 @@ class Recorded(Case):
     def test_no_report_or_waiting_while_it_works(self):
         self.session(self.events(turn_done=False))
         p = self.follow()
+        got = [p.stdout.readline() for _ in range(5)]  # not by the clock: a busy computer is slow to print them
         time.sleep(1)
         p.kill()
-        out, _ = p.communicate()
-        self.assertEqual([json.loads(x)["step"] for x in out.splitlines()], ["started", "asked", "tool", "failed", "says"])
+        rest, _ = p.communicate()
+        self.assertEqual([json.loads(x)["step"] for x in got + rest.splitlines()], ["started", "asked", "tool", "failed", "says"])
 
     def ends(self, code, cause, exit_status):
         self.session(self.events())
