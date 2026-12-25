@@ -1349,6 +1349,40 @@ class EndCheck(unittest.TestCase):
         self.gone("zz/.mcp.json")
         self.assertIn("set aside zz/.mcp.json (new)", found)
 
+    def test_installed_folders_are_looked_into(self):
+        for rel, data in (("node_modules/old/.envrc", "as it was\n"), ("node_modules/old/.gitattributes", "* text\n")):
+            self.put(rel, data)
+        self.put("node_modules/old/bin/run", "#!/bin/sh\n")
+        self.snap()
+        for rel in ("node_modules/new/repo", "sub/.venv/lib/repo"):
+            self.like(rel)
+        self.put("node_modules/new/.envrc", "x\n")
+        self.put(".venv/.vscode/tasks.json", "{}")
+        self.put("node_modules/old/.envrc", "changed\n")
+        self.put("node_modules/new/bin/run", "#!/bin/sh\n")  # what every package brings: nothing to say
+        self.put("node_modules/new/Dockerfile", "FROM x\n")
+        os.symlink("/usr/bin/python3", os.path.join(self.folder, ".venv", "python"))
+        found = "\n".join(self.check())
+        for rel in ("node_modules/new/repo", "sub/.venv/lib/repo"):
+            self.assertIn("set aside %s/HEAD (new" % rel, found)
+            self.ask_git(rel)
+        self.assertFalse(os.path.exists(self.ran), "git ran nothing of the session's")
+        self.gone("node_modules/new/.envrc")
+        self.gone(".venv/.vscode/tasks.json")
+        with open(os.path.join(self.folder, "node_modules/old/.envrc")) as f:
+            self.assertEqual(f.read(), "as it was\n")
+        self.assertTrue(os.path.exists(os.path.join(self.folder, "node_modules/old/.gitattributes")), "one that was there and is unchanged stays")
+        self.assertNotIn("look at", found)
+
+    def test_what_was_installed_is_looked_at_last_and_does_not_fill_the_list(self):
+        for i in range(30):
+            self.put("node_modules/p/f%d" % i, "")
+        self.put("zz/.envrc", "x\n")
+        self.m.ENTRIES_MAX = 10
+        entries, cut = self.m.walk(self.folder)
+        self.assertFalse(cut, "plain files of packages aren't kept")
+        self.assertIn("zz/.envrc", [rel for rel, _ in entries])
+
 
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""

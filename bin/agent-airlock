@@ -853,16 +853,23 @@ WATCHED = [re.compile(p, re.I) for p in (r"(^|/)(docker-)?compose[^/]*\.ya?ml$",
                                          r"(^|/)\.github/workflows/.+", r"(^|/)bin/[^/]+$", r"(^|/)CLAUDE(\.local)?\.md$")]
 # What a session with a browser saved: a plain picture right in its folder is what it says. Anything else there is looked at like the rest.
 PICTURE = re.compile(r"^airlock-pictures/[^/]+\.(png|jpe?g|webp|gif)$")
+# What packages are installed into. It is looked into like the rest, after the rest, and only what could run by itself, or
+# make a folder a repository, is listed; its own files and programs are not reported.
+INSTALLED = re.compile(r"(^|/)(node_modules|\.venv)(/|$)", re.I)
+# Files every other package brings along, which do nothing where a package lies inside the owner's repository.
+BROUGHT_ALONG = re.compile(r"(^|/)\.git(attributes|modules)$", re.I)
 ENTRIES_MAX = 500000
+LOOKED_MAX = 4 * ENTRIES_MAX
 FILE_MAX = 64 * 1024 * 1024
 
 
 def walk(root):
     """([(rel, lstat)], was it cut): links not followed; in .git only hooks, info and modules. A folder of the owner's that nobody
-    may list is given its rights back: git still follows a config in it, so it can't be passed over."""
-    found, todo, cut = [], [""], False
-    while todo:
-        rel_dir = todo.pop()
+    may list is given its rights back: git still follows a config in it, so it can't be passed over. What was installed comes
+    last, so a walk that is cut short has seen the project's own."""
+    found, todo, later, cut, looked = [], [""], [], False, 0
+    while todo or later:
+        rel_dir = todo.pop() if todo else later.pop()
         try:
             names = list_folder(os.path.join(root, rel_dir))
         except FileNotFoundError:
@@ -871,20 +878,30 @@ def walk(root):
             cut = True
             continue
         for n in names:
-            if len(found) >= ENTRIES_MAX:
+            looked += 1
+            if len(found) >= ENTRIES_MAX or looked > LOOKED_MAX:
                 return found, True
             rel = "%s/%s" % (rel_dir, n) if rel_dir else n
             try:
                 st = os.lstat(os.path.join(root, rel))
             except OSError:
                 continue
-            found.append((rel, st))
-            if not stat.S_ISDIR(st.st_mode) or n in ("node_modules", ".venv"):
+            installed = bool(INSTALLED.search(rel))
+            if not installed or may_matter(rel, st):
+                found.append((rel, st))
+            if not stat.S_ISDIR(st.st_mode):
                 continue
             if rel_dir.split("/")[-1].lower() == ".git" and n.lower() not in ("hooks", "info", "modules"):
                 continue
-            todo.append(rel)
+            (later if installed else todo).append(rel)
     return found, cut
+
+
+def may_matter(rel, st):
+    """Whether an entry of an installed folder is one the check looks at."""
+    at, _, name = rel.lower().rpartition("/")
+    return (name in ("head", "objects", "refs", "commondir", "config", "config.worktree", "attributes") or at.endswith("hooks")
+            or bool(st.st_mode & 0o6000) or runs_by_itself(rel, st))
 
 
 def list_folder(path):
@@ -916,7 +933,7 @@ def in_repository(rel, repos):
 
 
 def runs_by_itself(rel, st):
-    if stat.S_ISDIR(st.st_mode) or rel.endswith(".sample"):
+    if stat.S_ISDIR(st.st_mode) or rel.endswith(".sample") or (BROUGHT_ALONG.search(rel) and INSTALLED.search(rel)):
         return False
     return any(r.search(rel) for r in RUNS_ON_ITS_OWN) or bool(AS_LINK.search(rel))
 
@@ -960,7 +977,7 @@ def snapshot(folder, into):
         if runs_by_itself(rel, st) or in_repository(rel, repos):
             snap["files"][rel] = mark_of(path, st)
             copy_entry(path, os.path.join(into, "files", rel))
-        elif any(r.search(rel) for r in WATCHED):
+        elif not INSTALLED.search(rel) and any(r.search(rel) for r in WATCHED):
             snap["watched"][rel] = mark_of(path, st)
     store(os.path.join(into, "snapshot.json"), snap)
 
@@ -1035,7 +1052,10 @@ def end_check(folder, snap_dir, quarantine, journal):
             if st.st_mode & 0o6000 and (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
                 say("setuid bit taken off %s" % rel)
                 os.chmod(path, st.st_mode & 0o1777)
-            if stat.S_ISLNK(st.st_mode):
+            installed = bool(INSTALLED.search(rel))
+            if installed:
+                pass  # a link to the system's Python, a socket a tool left: not said of what was installed
+            elif stat.S_ISLNK(st.st_mode):
                 if not inside(os.path.realpath(path), folder):
                     say("look at %s (a link leading outside)" % rel)
             elif not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)):
@@ -1048,7 +1068,7 @@ def end_check(folder, snap_dir, quarantine, journal):
                     aside(rel, "new")
                 elif was != mark_of(path, st):
                     put_back(rel)
-            elif not stat.S_ISDIR(st.st_mode) and any(r.search(rel) for r in WATCHED):
+            elif not installed and not stat.S_ISDIR(st.st_mode) and any(r.search(rel) for r in WATCHED):
                 watched_now[rel] = mark_of(path, st)
         except Exception:  # whatever one thing does, the rest is looked at all the same
             say("look at %s (it couldn't be checked)" % rel)
