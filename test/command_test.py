@@ -1383,6 +1383,34 @@ class EndCheck(unittest.TestCase):
         self.assertFalse(cut, "plain files of packages aren't kept")
         self.assertIn("zz/.envrc", [rel for rel, _ in entries])
 
+    def test_a_folder_nobody_may_search_is_looked_into(self):
+        for mode in (0o600, 0o444):
+            self.snap()
+            self.put("d%o/.envrc" % mode, "x\n")
+            os.chmod(os.path.join(self.folder, "d%o" % mode), mode)
+            found = "\n".join(self.check())
+            self.assertIn("set aside d%o/.envrc (new)" % mode, found)
+            self.gone("d%o/.envrc" % mode)
+
+    def test_what_lies_too_deep_to_be_named_is_said(self):
+        self.snap()
+        here = os.getcwd()
+        self.addCleanup(subprocess.run, ["rm", "-rf", os.path.join(self.folder, "d" * 200)])
+        os.chdir(self.folder)
+        try:
+            for _ in range(25):
+                os.mkdir("d" * 200)
+                os.chdir("d" * 200)
+            with open(".envrc", "w") as f:
+                f.write("x\n")
+        finally:
+            os.chdir(here)
+        found = "\n".join(self.check())
+        self.assertIn("could not be checked whole", found)
+        self.assertIn("dddd", found, "told by its place")
+        self.m.all_runs = lambda: [{"folder": self.folder, "ended": {"found": found.split("\n")}}]
+        self.assertTrue(self.m.unchecked(self.folder), "git isn't run there")
+
 
 class Whole(Case):
     """The command, the real supervisor and a stand-in Claude Code."""

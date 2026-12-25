@@ -563,7 +563,7 @@ def changed_files(folder, *where):
 
 def unchecked(folder):
     """Whether an end check of [folder] couldn't finish: what a session left in its git config may still be there."""
-    said = ("COULD NOT", "the check couldn't run", "too big to check")
+    said = ("COULD NOT", "the check couldn't run", "checked whole")
     return any(w in f for r in all_runs() if r["folder"] == folder for f in (r.get("ended") or {}).get("found", [])
                for w in said)
 
@@ -864,10 +864,10 @@ FILE_MAX = 64 * 1024 * 1024
 
 
 def walk(root):
-    """([(rel, lstat)], was it cut): links not followed; in .git only hooks, info and modules. A folder of the owner's that nobody
+    """([(rel, lstat)], what of it wasn't looked at: places, "" for the rest of a folder too big): links not followed; in .git only hooks, info and modules. A folder of the owner's that nobody
     may list is given its rights back: git still follows a config in it, so it can't be passed over. What was installed comes
     last, so a walk that is cut short has seen the project's own."""
-    found, todo, later, cut, looked = [], [""], [], False, 0
+    found, todo, later, missed, looked = [], [""], [], [], 0
     while todo or later:
         rel_dir = todo.pop() if todo else later.pop()
         try:
@@ -875,16 +875,19 @@ def walk(root):
         except FileNotFoundError:
             continue
         except OSError:
-            cut = True
+            missed.append(rel_dir or ".")
             continue
         for n in names:
             looked += 1
             if len(found) >= ENTRIES_MAX or looked > LOOKED_MAX:
-                return found, True
+                return found, missed + [""]
             rel = "%s/%s" % (rel_dir, n) if rel_dir else n
             try:
                 st = os.lstat(os.path.join(root, rel))
-            except OSError:
+            except FileNotFoundError:
+                continue
+            except OSError:  # its path is longer than one may be, say
+                missed.append(rel)
                 continue
             installed = bool(INSTALLED.search(rel))
             if not installed or may_matter(rel, st):
@@ -894,7 +897,7 @@ def walk(root):
             if rel_dir.split("/")[-1].lower() == ".git" and n.lower() not in ("hooks", "info", "modules"):
                 continue
             (later if installed else todo).append(rel)
-    return found, cut
+    return found, missed
 
 
 def may_matter(rel, st):
@@ -905,11 +908,11 @@ def may_matter(rel, st):
 
 
 def list_folder(path):
-    try:
-        return os.listdir(path)
-    except PermissionError:
-        os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | 0o700)
-        return os.listdir(path)
+    mode = stat.S_IMODE(os.lstat(path).st_mode)
+    if mode & 0o500 != 0o500:  # also one that lists its names and lets none of them be looked at
+        with contextlib.suppress(PermissionError):
+            os.chmod(path, mode | 0o700)
+    return os.listdir(path)
 
 
 OF_A_REPOSITORY = re.compile(r"^(config|config\.worktree|commondir|info/attributes|hooks/.+)$", re.I)
@@ -1035,9 +1038,11 @@ def end_check(folder, snap_dir, quarantine, journal):
             except OSError:
                 say("COULD NOT put back the original %s" % rel)
 
-    entries, cut = walk(folder)
-    if cut:
-        say("the folder could not be checked whole: it is too big, or part of it can't be read. Look through it before you use it")
+    entries, missed = walk(folder)
+    if missed:
+        where = [cut(p, 100) for p in missed if p][:5]
+        say("the folder could not be checked whole: it is too big, or part of it can't be read%s. Look through it before you use it" % (
+            " (%s%s)" % (", ".join(where), " and more" if len(missed) > len(where) else "") if where else ""))
     watched_now = {}
     # A folder the session made into a repository stops being one without its HEAD: the rest in it may be the project's own.
     repos = set(snap.get("repos") or [])
