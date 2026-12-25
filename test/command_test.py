@@ -1371,7 +1371,8 @@ class EndCheck(unittest.TestCase):
         found = "\n".join(self.check())
         self.gone(".envrc")
         self.gone("zz/.mcp.json")
-        self.assertIn("(it couldn't be checked)", found)
+        # Older Pythons can't follow it and say so; newer ones (3.14) can.
+        self.assertIn("set aside zz/.mcp.json (new)", found)
 
     def test_a_note_of_the_check_that_cannot_be_written_stops_nothing(self):
         self.snap()
