@@ -1265,7 +1265,11 @@ def finish(r, c):
             os.unlink(os.path.join(d, "in", n))
     out = os.path.join(d, "out")
     events = read_plain(os.path.join(out, "events.jsonl"), 110 * 1024 * 1024, first=True)  # the session can write it
-    store(os.path.join(d, "events.jsonl"), events or b"")
+    is_kept = True  # whether all that is to stay could be copied: else the container's folder for it isn't removed
+    try:
+        store(os.path.join(d, "events.jsonl"), events or b"")
+    except OSError:  # a full disk, say: the folder is checked all the same
+        is_kept = False
     end = load(os.path.join(out, "end.json"), {}) if code in WAS_ENDED else {}
 
     # Its work: the patch the container took as it ended, or one taken now by a container with no network.
@@ -1287,8 +1291,11 @@ def finish(r, c):
     kept["notInPatch"] = [show_name(n) for n in kept.get("notInPatch") or []]
     kept["patch"] = None
     if patch:
-        store(os.path.join(d, "left.patch"), patch)
-        kept["patch"] = os.path.join(d, "left.patch")
+        try:
+            store(os.path.join(d, "left.patch"), patch)
+            kept["patch"] = os.path.join(d, "left.patch")
+        except OSError:
+            is_kept = False
 
     found = end_check(folder, os.path.join(d, "snapshot"), os.path.join(d, "quarantine"), os.path.join(d, "found.json"))
 
@@ -1308,6 +1315,28 @@ def finish(r, c):
                   "found": [clean(f, token()) for f in found], "kept": kept}
     r.pop("starting", None)
     save_run(r)
+    # The session could write anything, of any size, where its words and patch came out, and nobody is told of it: it goes.
+    # So do the copies of the start, unless an original couldn't be put back from them.
+    if is_kept:
+        remove_tree(os.path.join(d, "out"))
+        remove_tree(os.path.join(d, "out-after"))
+    if not any("COULD NOT" in f for f in r["ended"]["found"]):
+        remove_tree(os.path.join(d, "snapshot"))
+
+
+def remove_tree(path):
+    """A folder and all in it, whatever rights its folders were left with; links aren't followed."""
+    shutil.rmtree(path, ignore_errors=True)
+    if not os.path.isdir(path) or os.path.islink(path):
+        return
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o700)
+    for d, dirs, _ in os.walk(path):
+        for n in dirs:
+            if not os.path.islink(os.path.join(d, n)):
+                with contextlib.suppress(OSError):
+                    os.chmod(os.path.join(d, n), 0o700)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def read_reached(path):

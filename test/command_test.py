@@ -1570,6 +1570,27 @@ class Whole(Case):
         self.assertEqual(env["NO_PROXY"], "localhost,127.0.0.1,::1,172.30.0.2")
         self.assertNotIn(TOKEN, json.dumps(a))
 
+    def test_after_the_end_nothing_the_session_wrote_stays_but_what_is_told_of(self):
+        self.setup_done()
+        ref = self.start(self.copy())["ref"]
+        junk = self.run_dir(ref, "out", "junk")
+        os.makedirs(os.path.join(junk, "shut", "in"))
+        self.write(junk, "shut/in/big", "x" * 100000)
+        os.chmod(os.path.join(junk, "shut"), 0)
+        self.cmd("stop", ref)
+        self.assertEqual([n for n in ("out", "out-after", "snapshot") if os.path.lexists(self.run_dir(ref, n))], [])
+        self.assertTrue(os.path.exists(self.run_dir(ref, "events.jsonl")))
+        self.cmd("watch", ref)
+
+    def test_words_that_cannot_be_kept_do_not_skip_the_end_check(self):
+        self.setup_done()
+        folder = self.copy()
+        ref = self.start(folder)["ref"]
+        os.mkdir(self.run_dir(ref, "events.jsonl"))  # as a full disk: it can't be written
+        self.write(folder, ".mcp.json", "{}")
+        self.assertIn("set aside .mcp.json", self.cmd("stop", ref).stdout)
+        self.assertTrue(os.path.isdir(self.run_dir(ref, "out")), "what couldn't be copied stays where it was")
+
     def test_task_tell_stop(self):
         ref = self.begin()
         self.said(ref, '"result"')
