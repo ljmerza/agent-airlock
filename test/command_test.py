@@ -1526,6 +1526,84 @@ class Names(Case):
         self.assertNotRegex(json.dumps(rows), r"\\udc")
 
 
+class Organisation(Case):
+    """Claude Code's managed settings on the computer: they hold inside, the very files, read-only; or no session starts."""
+
+    def setUp(self):
+        super().setUp()
+        self.setup_done()
+        self.org = os.path.join(self.tmp, "managed")
+        self.env["FAKE_MANAGED"] = self.org
+        self.folder = self.copy()
+
+    def put(self, name, value):
+        self.write(self.org, name, value if isinstance(value, str) else json.dumps(value))
+        return os.path.join(self.org, name)
+
+    def refused(self, path, words):
+        r = self.cmd("run", "--folder", self.folder, stdin="x", code=1)
+        self.assertIn(path, r.stderr)
+        self.assertIn(words, r.stderr)
+        self.assertNotIn("sk-secret", r.stderr, "nothing that stands in the file is repeated")
+        self.assertEqual(self.calls("create") + self.calls("run"), [], "nothing was started")
+        said = self.cmd("status").stdout
+        self.assertIn("Agent Airlock: off", said)
+        self.assertIn(path, said)
+
+    def test_the_very_files_are_given_read_only(self):
+        base = self.put("managed-settings.json", {"permissions": {"deny": ["Bash(curl:*)"]}, "env": {"EDITOR": "vi"}})
+        more = self.put("managed-settings.d/10-a.json", {"cleanupPeriodDays": 3})
+        real = os.path.join(self.tmp, "elsewhere.json")
+        self.write(self.tmp, "elsewhere.json", "{}")
+        os.symlink(real, os.path.join(self.org, "managed-settings.d", "20-b.json"))
+        self.put("managed-settings.d/.hidden.json", "not read")
+        self.put("managed-settings.d/readme.txt", "not read")
+        ref = self.start(self.folder, "x")["ref"]
+        a = self.calls("run")[0]
+        given = [v for f, v in zip(a, a[1:]) if f == "--mount" and "/etc/claude-code" in v]
+        inside = "/etc/claude-code/managed-settings"
+        self.assertEqual(given, ["type=bind,src=%s,dst=%s.json,readonly" % (base, inside),
+                                 "type=bind,src=%s,dst=%s.d/10-a.json,readonly" % (more, inside),
+                                 "type=bind,src=%s,dst=%s.d/20-b.json,readonly" % (real, inside)])
+        self.assertNotIn("/etc/claude-code", json.dumps(self.calls("create")), "the door runs no agent")
+        self.assertFalse(glob.glob(os.path.join(self.run_dir(ref), "**", "managed*"), recursive=True), "none is copied or written")
+
+    def test_one_that_cannot_be_read_refuses_the_start(self):
+        for text in ("{broken", "[1]", '"words"'):
+            self.refused(self.put("managed-settings.json", text), "can't be read")
+        os.chmod(os.path.join(self.org, "managed-settings.json"), 0)
+        self.refused(os.path.join(self.org, "managed-settings.json"), "can't be read")
+        os.unlink(os.path.join(self.org, "managed-settings.json"))
+        path = self.put("managed-settings.d/a.json", "{")
+        self.refused(path, "can't be read")
+        os.unlink(path)
+        os.symlink("nowhere", path)
+        self.refused(path, "can't be read")
+        os.unlink(path)
+        os.chmod(os.path.join(self.org, "managed-settings.d"), 0)
+        self.addCleanup(os.chmod, os.path.join(self.org, "managed-settings.d"), 0o700)
+        self.refused(os.path.join(self.org, "managed-settings.d"), "can't be read")
+
+    def test_one_that_cannot_hold_inside_refuses_the_start(self):
+        for value in ({"apiKeyHelper": "/usr/local/bin/key sk-secret"}, {"otelHeadersHelper": "x"}, {"statusLine": {"type": "command", "command": "x"}},
+                      {"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "guard"}]}]}},
+                      {"hooks": {"Stop": [{"hooks": [{"type": "http", "url": "http://localhost/x"}]}]}},
+                      {"permissions": {"disableBypassPermissionsMode": "disable"}}, {"permissions": {"ask": ["Bash"]}},
+                      {"sandbox": {"enabled": True}}, {"enabledPlugins": {"guard@corp": True}}, {"forceLoginMethod": "console"},
+                      {"env": {"ANTHROPIC_BASE_URL": "https://gateway.corp"}}, {"env": {"HTTPS_PROXY": "http://sk-secret@proxy"}},
+                      {"env": {"NODE_EXTRA_CA_CERTS": "/etc/corp.pem"}}, {"env": {"CLAUDE_CODE_USE_BEDROCK": "1"}},
+                      {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1"}}, {"env": []}, {"permissions": []}):
+            self.refused(self.put("managed-settings.json", value), "can't hold")
+        os.unlink(os.path.join(self.org, "managed-settings.json"))
+        self.refused(self.put("managed-mcp.json", {"mcpServers": {}}), "can't hold")
+        os.unlink(os.path.join(self.org, "managed-mcp.json"))
+        self.refused(self.put("mdm.plist", "x"), "can't hold")
+
+    def test_with_none_nothing_is_added(self):
+        self.start(self.folder, "x")
+        self.assertNotIn("claude-code", json.dumps(self.calls("run")))
+
+
 class Watchdog(Case):
     """The small shell the mod puts beside a session that answers a call (hooks/register.tsx), run as it is."""
 

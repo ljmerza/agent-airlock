@@ -1155,6 +1155,114 @@ def end_check(folder, snap_dir, quarantine, journal):
     return found
 
 
+# ── An organisation's rules: Claude Code's managed settings on this computer ────────────────────
+# The very files are mounted, read-only, where Claude Code looks for them inside; nothing of that kind is ever written. They
+# are read for one thing: whether they can hold in there. One that can't refuses the start, and nothing is bent to fit it.
+
+MANAGED_IN = "/etc/claude-code"  # inside, whatever this computer is
+MANAGED_MAX = 4 * 1024 * 1024
+# Settings whose value is a program to run: Claude Code names them alike. Lines it shows are programs too.
+RUNS_A_PROGRAM = re.compile(r"(Helper|Command|Refresh|Export)$")
+LINES = ("statusLine", "subagentStatusLine", "fileSuggestion")
+# Variables that send Claude Code elsewhere, sign it in otherwise, report to somewhere, or name a place of this computer.
+SENDS = re.compile(r"^((https?|all|no)_proxy|.*_(base_url|api_key|auth_token|oauth_token|token|secret|password|unix_socket|endpoint)|"
+                   r"claude_code_(use|skip)_.*|claude_code_enable_telemetry|otel_.*|claude_config_dir|(aws|google|cloud_ml|vertex|azure)_.*|"
+                   r"home|path|shell|ld_.*|node_options)$", re.I)
+
+
+def managed_places():
+    """(the folder of the managed settings, the files a Mac's device management writes). The tests' stand-in names others."""
+    named = getattr(sys, "airlock_managed", None)
+    if named:
+        return named
+    if sys.platform != "darwin":
+        return "/etc/claude-code", []
+    kept = "/Library/Managed Preferences"
+    import getpass
+    return "/Library/Application Support/ClaudeCode", [os.path.join(kept, who, "com.anthropic.claudecode.plist") for who in ("", getpass.getuser())]
+
+
+def cannot_hold(v):
+    """Why these settings can't hold inside a session; None when they can."""
+    if any(RUNS_A_PROGRAM.search(k) and x for k, x in v.items()) or any(v.get(k) for k in LINES):
+        return "it names a program of this computer to run"
+    hooks, permissions, env = v.get("hooks", {}), v.get("permissions", {}), v.get("env", {})
+    if not all(isinstance(x, dict) for x in (hooks, permissions, env)):
+        return "its hooks, permissions or env aren't as Claude Code writes them"
+    try:
+        kinds = {h["type"] for groups in hooks.values() for g in groups for h in g["hooks"]}
+    except (KeyError, TypeError):
+        return "its hooks aren't as Claude Code writes them"
+    if kinds - {"prompt", "agent"}:  # a question put to the model is asked inside as outside
+        return "it has hooks that run a program or call an address"
+    if permissions.get("ask") or permissions.get("disableBypassPermissionsMode") == "disable":
+        return "it wants a person asked, and in a session nobody is"
+    if isinstance(v.get("sandbox"), dict) and v["sandbox"].get("enabled"):
+        return "it wants Claude Code's sandbox, which can't be made in the container"
+    if isinstance(v.get("enabledPlugins"), dict) and any(v["enabledPlugins"].values()):
+        return "it switches plugins on, which aren't in a session"
+    if v.get("forceLoginMethod") == "console":
+        return "it wants another kind of sign-in than a session has"
+    for k, x in env.items():
+        if SENDS.match(k) or str(x).startswith(("/", "~", "$HOME")):
+            return "its env sets %s, which would lead round the door or to a place that isn't inside" % clean(k)[:60]
+    return None
+
+
+def org_rules():
+    """[(the file here, its place inside)] of the organisation's rules; Refused, naming the file, when one can't hold."""
+    folder, plists = managed_places()
+
+    def no(path, why):
+        raise Refused("An organisation's rules in %s %s, so no session is started." % (show_name(path), why))
+
+    def is_there(path):
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError:
+            no(path, "can't be read")
+        return True
+
+    def take(path, inside):
+        real = os.path.realpath(path)
+        try:
+            st = os.stat(real)
+            data = read_plain(real, MANAGED_MAX)
+            value = json.loads(data.decode("utf-8-sig").strip() or "{}")
+        except (OSError, AttributeError, ValueError, RecursionError):
+            no(path, "can't be read")
+        if not isinstance(value, dict):
+            no(path, "can't be read")
+        # The session's user inside is this one by its numbers, with no other group.
+        bit = 0o400 if st.st_uid == os.getuid() else 0o040 if st.st_gid == os.getgid() else 0o004
+        if not st.st_mode & bit:
+            no(path, "can't be read by a session's user")
+        why = cannot_hold(value)
+        if why:
+            no(path, "can't hold inside a session: %s" % why)
+        return real, inside
+
+    found = []
+    base, more = os.path.join(folder, "managed-settings.json"), os.path.join(folder, "managed-settings.d")
+    if is_there(base):
+        found.append(take(base, MANAGED_IN + "/managed-settings.json"))
+    if is_there(more):
+        try:
+            names = os.listdir(more)
+        except OSError:
+            no(more, "can't be read")
+        for n in sorted(names):  # the ones Claude Code reads there, and no others
+            if n.endswith(".json") and not n.startswith("."):
+                found.append(take(os.path.join(more, n), "%s/managed-settings.d/%s" % (MANAGED_IN, n)))
+    for path, why in [(os.path.join(folder, "managed-mcp.json"), "it lists the only tool servers allowed, which are programs and addresses of outside")] + [
+            (p, "they are kept by the Mac's device management, which a container has none of") for p in plists]:
+        if is_there(path):
+            no(path, "can't hold inside a session: %s" % why)
+    return found
+
+
 # ── A session: its container, its end ──────────────────────────────────────────────────────────
 
 def container_name(ref):
@@ -1435,6 +1543,11 @@ def obstacles(needs_token=True, browser=False):
             why.append("The image with a browser is gone from Docker. In a terminal: %s setup --browser" % SELF)
     if needs_token and not token():
         why.append("No sign-in token is stored. In a terminal: %s setup" % SELF)
+    if needs_token:  # a session is meant, not the container that fetches packages: that one runs no agent
+        try:
+            org_rules()
+        except Refused as e:
+            why.append(str(e))
     return why
 
 
@@ -1544,6 +1657,8 @@ def run_args(r, facts, hosts, publics, door):
         a += ["--mount", mount(p, p, True)]
     for g in r["guards"]:
         a += ["--mount", mount(g, g, True)]
+    for src, dst in r.get("org") or []:
+        a += ["--mount", mount(src, dst, True)]
     if r.get("packages"):
         a += ["--mount", mount(state("packages"), "/iso-packages", True)]
     a += ["-w", r["folder"], r["image"], "session"]
@@ -1678,6 +1793,7 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
         raise Refused("A session needs a task, of at most 1 MB.")
     if sites:
         approved(sites)
+    org = org_rules()
     facts = docker_facts()
     hosts = host_addresses()
     claudes = claude_addresses() if shut else []
@@ -1717,6 +1833,8 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
             r["clean"] = True
         if made:
             r["copy"] = made[0]
+        if org:
+            r["org"] = org
         packages = store_use(r)
         if packages:
             r["packages"] = packages
@@ -1732,7 +1850,8 @@ def start_in(folder, reads, how, task, most, copies_dir, made):
         args = run_args(r, facts, sorted({*hosts, gateway}), publics, door)
         code, _, err = docker(*args, timeout=120)
         if code != 0:
-            raise Refused("Docker couldn't start the session: %s" % last_line(err))
+            raise Refused("Docker couldn't start the session%s: %s" % (
+                " with an organisation's rules (%s)" % ", ".join(src for src, _ in org) if org else "", last_line(err)))
         ready = wait_file(os.path.join(d, "out", "ready"), name, 90)
         if ready != "ok":
             raise Refused("The session's container didn't start: %s." % clean(ready or "it stopped, or took too long"))
